@@ -6449,6 +6449,34 @@
       `;
     }
 
+  
+    // 1-click full wipe & ?wipe=1 URL shortcut
+    (function checkUrlWipe() {
+      try {
+        const sp = new URLSearchParams(window.location.search);
+        if (sp.get('wipe') === '1' || sp.get('reset') === '1') {
+          localStorage.clear();
+          window.location.replace(window.location.pathname);
+        }
+      } catch (e) {}
+    })();
+
+    function fullWipeGame() {
+      openModal(`
+        <h3 class="text-base font-bold text-rose-300 mb-2">Полный вайп (начать с нуля)?</h3>
+        <p class="text-xs text-slate-300 mb-4">Будут удалены все ваши планеты, флот, одежда, клан, кристаллы, осколки и аккаунт в этом браузере. Отменить это нельзя.</p>
+        <div class="flex gap-2">
+          <button id="btn-confirm-full-wipe" type="button" class="flex-1 py-2.5 rounded-xl text-xs font-extrabold bg-rose-600 hover:bg-rose-500 text-white">Да, сделать вайп</button>
+          <button type="button" data-close-modal class="px-4 py-2.5 rounded-xl text-xs bg-slate-800 text-slate-300">Отмена</button>
+        </div>
+      `);
+      document.querySelectorAll('[data-close-modal]').forEach(b => b.addEventListener('click', closeModal));
+      document.getElementById('btn-confirm-full-wipe').addEventListener('click', () => {
+        try { localStorage.clear(); } catch (e) {}
+        window.location.reload();
+      });
+    }
+
   </script>
 
 <script src="/socket.io/socket.io.js"></script>
@@ -6641,6 +6669,21 @@
       localStorage.setItem('ig_mp_name', name);
     });
     socket.on('state', (st) => {
+      if (st.wipeVersion) {
+        const serverWv = String(st.wipeVersion);
+        const prevWv = localStorage.getItem('ig_wipe_version');
+        if (prevWv !== serverWv) {
+          const hasOldSave = Object.keys(localStorage).some(
+            k => k !== 'ig_mp_token' && k !== 'ig_mp_name' && k !== 'ig_wipe_version'
+          );
+          localStorage.clear();
+          localStorage.setItem('ig_wipe_version', serverWv);
+          if (hasOldSave || prevWv !== null) {
+            window.location.reload();
+            return;
+          }
+        }
+      }
       onlinePlayers = st.leaderboard || [];
       onlineChat = st.chat || [];
       if (st.me && st.me.id) myOnlineId = st.me.id;
