@@ -1115,6 +1115,10 @@
           const _defXpMult = getCombatXpMultiplier(getPlayerRating(), getBotRating(bot));
           const _defXp = Math.round(bLoss * _defXpMult);
           grantCombatXP(_defXp);
+          if (state.clan) {
+            const defPvpPts = Math.max(8, Math.round(8 + Math.sqrt(Math.max(0, bLoss))));
+            addClanPvpPoints(defPvpPts, `оборона от ${bot.name || 'игрока'}`);
+          }
           const _xpTag = _defXpMult === 2 ? ' (×2 опыт!)' : (_defXpMult === 0 ? ' (враг слабее ×2 — 0 опыта)' : '');
           logEvent('victory', `ОБОРОНА! Вы отбили атаку бота «${bot.name}» на ${myTarget.name}. У врага погибло 20% (${fmtNum(bLoss)} кор., +${fmtNum(_defXp)} опыта${_xpTag}), добыча: +${fmtNum(defSalvage)} обломков.`);
           SoundFX.victory();
@@ -1255,7 +1259,100 @@
       };
     }
 
-    let state = StorageAdapter.load() || createDefaultState();
+    // --- ACCOUNT-BOUND PERMANENT VAULT (Survives every wipe!) ---
+    const VAULT_STORAGE_KEY = 'ig_account_vaults';
+    const VAULT_LAST_LOGIN_KEY = 'ig_last_account_login';
+    function getVaultAccountKey() {
+      const login = (state && state.account && state.account.login) || (state && state.playerName) || '';
+      return String(login).trim().toLowerCase() || '__default__';
+    }
+    function loadAllAccountVaults() {
+      try {
+        const raw = localStorage.getItem(VAULT_STORAGE_KEY);
+        return raw ? JSON.parse(raw) : {};
+      } catch (e) { return {}; }
+    }
+    function saveAccountVault() {
+      try {
+        if (!state) return;
+        const key = getVaultAccountKey();
+        const vaults = loadAllAccountVaults();
+        vaults[key] = {
+          account: state.account ? JSON.parse(JSON.stringify(state.account)) : null,
+          playerName: state.playerName || 'Император',
+          inventory: Array.isArray(state.inventory) ? JSON.parse(JSON.stringify(state.inventory)) : [],
+          equipped: state.equipped ? JSON.parse(JSON.stringify(state.equipped)) : { attack: [], defense: [], production: [], speed: [] },
+          shards: Math.max(0, Math.floor(Number(state.shards) || 0)),
+          radiations: state.radiations ? JSON.parse(JSON.stringify(state.radiations)) : { production: 0, attack: 0, defense: 0, speed: 0 },
+          activeRadiations: state.activeRadiations ? JSON.parse(JSON.stringify(state.activeRadiations)) : { production: 0, attack: 0, defense: 0, speed: 0 },
+          crystals: Math.max(0, Number(state.crystals) || 0),
+          earnedCrystals: Math.max(0, Number(state.earnedCrystals) || 0),
+          clan: state.clan ? JSON.parse(JSON.stringify(state.clan)) : null,
+          updatedAt: Date.now()
+        };
+        localStorage.setItem(VAULT_STORAGE_KEY, JSON.stringify(vaults));
+        if (state.clan && typeof syncClanToVault === 'function') syncClanToVault(state.clan);
+        localStorage.setItem(VAULT_LAST_LOGIN_KEY, key);
+      } catch (e) {}
+    }
+    function restoreAccountVault(loginKey) {
+      try {
+        const vaults = loadAllAccountVaults();
+        const key = String(loginKey || localStorage.getItem(VAULT_LAST_LOGIN_KEY) || '').trim().toLowerCase();
+        const v = (key && vaults[key]) || vaults['__default__'];
+        if (!v) return false;
+        if (v.account) state.account = JSON.parse(JSON.stringify(v.account));
+        if (v.playerName) state.playerName = v.playerName;
+        if (Array.isArray(v.inventory)) state.inventory = JSON.parse(JSON.stringify(v.inventory));
+        if (v.equipped && typeof v.equipped === 'object') state.equipped = JSON.parse(JSON.stringify(v.equipped));
+        if (typeof v.shards === 'number') state.shards = Math.max(0, Math.floor(v.shards));
+        if (v.radiations && typeof v.radiations === 'object') state.radiations = JSON.parse(JSON.stringify(v.radiations));
+        if (v.activeRadiations && typeof v.activeRadiations === 'object') state.activeRadiations = JSON.parse(JSON.stringify(v.activeRadiations));
+        if (typeof v.earnedCrystals === 'number') state.earnedCrystals = Math.max(0, v.earnedCrystals);
+        if (typeof v.crystals === 'number') {
+          state.crystals = Math.max(Number(GAME_CONFIG.initialState.crystals) || 0, v.crystals);
+        }
+        if (v.clan && typeof v.clan === 'object') {
+          state.clan = JSON.parse(JSON.stringify(v.clan));
+          if (typeof state.clan.pvpPoints !== 'number') state.clan.pvpPoints = 0;
+        }
+        return true;
+      } catch (e) { return false; }
+    }
+    function wipeGameKeepVault(newWipeVersion) {
+      try { saveAccountVault(); } catch (e) {}
+      const keepKeys = [
+        VAULT_STORAGE_KEY,
+        VAULT_LAST_LOGIN_KEY,
+        'ig_clans_vault',
+        'ig_mp_token',
+        'ig_mp_name',
+        'ig_chat_autotranslate'
+      ];
+      const backup = {};
+      keepKeys.forEach(k => {
+        try {
+          const val = localStorage.getItem(k);
+          if (val !== null) backup[k] = val;
+        } catch (e) {}
+      });
+      try { localStorage.clear(); } catch (e) {}
+      Object.keys(backup).forEach(k => {
+        try { localStorage.setItem(k, backup[k]); } catch (e) {}
+      });
+      if (newWipeVersion !== undefined && newWipeVersion !== null) {
+        try { localStorage.setItem('ig_wipe_version', String(newWipeVersion)); } catch (e) {}
+      }
+    }
+    window.igWipeGameKeepVault = wipeGameKeepVault;
+    window.igSaveAccountVault = saveAccountVault;
+    window.igRestoreAccountVault = restoreAccountVault;
+
+    let state = StorageAdapter.load();
+    if (!state) {
+      state = createDefaultState();
+      restoreAccountVault();
+    }
     let currentTab = 'galaxy';
     let lastNonGalaxyTab = 'home';
     let galaxyListDrawerOpen = false;
@@ -1687,6 +1784,7 @@
         const cryRegular = 10;
         const cryMilestone = (state.emperorLevel % 10 === 0) ? 200 : 0;
         state.crystals = (Number(state.crystals) || 0) + cryRegular + cryMilestone;
+        state.earnedCrystals = (Number(state.earnedCrystals) || 0) + cryRegular + cryMilestone;
         if (typeof totalCrystalBonus === 'undefined') {
           window._lastCryBonus = (window._lastCryBonus || 0) + cryRegular + cryMilestone;
         }
@@ -1919,6 +2017,7 @@
     function saveState() {
       state.lastSavedAt = Date.now();
       StorageAdapter.save(state);
+      if (typeof saveAccountVault === 'function') saveAccountVault();
     }
 
     // =========================================================================
@@ -2082,6 +2181,10 @@
         state.stats.wins += 1;
         state.stats.totalShipsLost += playerLosses;
         grantCombatXP(_vXpGain);
+        if (target.owner !== 'neutral' && target.owner !== 'pirate' && !target.isBlackHole && state.clan) {
+          const pvpPts = Math.max(10, Math.round(10 + (target.level || 1) * 5 + Math.sqrt(killedEnemy)));
+          addClanPvpPoints(pvpPts, `победа над ${target.ownerName || 'игроком'}`);
+        }
 
         // Pirate loot: up to 50 crystals + exact 10th-level artifact drop table + respawn a fresh pirate!
         const wasPirate = target.owner === 'pirate';
@@ -2089,6 +2192,7 @@
         if (wasPirate) {
           pirateCrystals = Math.min(50, Math.max(8, Math.round(8 + (target.level || 1) * 5 + Math.random() * 8)));
           state.crystals = (Number(state.crystals) || 0) + pirateCrystals;
+          state.earnedCrystals = (Number(state.earnedCrystals) || 0) + pirateCrystals;
           const pirateFrags = 2 + Math.floor(Math.random() * 4);
           state.speedFragments = getSpeedFragments() + pirateFrags;
           openLevelArtifact(target.level || 1);
@@ -5851,6 +5955,92 @@
     const CLAN_CREATE_COST = 500;
     const CLAN_MAX_MEMBERS = 10;
 
+    const CLANS_VAULT_KEY = 'ig_clans_vault';
+    function loadAllClansVault() {
+      try {
+        const raw = localStorage.getItem(CLANS_VAULT_KEY);
+        return raw ? JSON.parse(raw) : {};
+      } catch (e) { return {}; }
+    }
+    function syncClanToVault(clan) {
+      if (!clan || !clan.id) return;
+      try {
+        const all = loadAllClansVault();
+        all[clan.id] = {
+          id: clan.id,
+          name: clan.name,
+          tag: clan.tag,
+          createdAt: clan.createdAt || Date.now(),
+          pvpPoints: Math.max(0, Math.floor(Number(clan.pvpPoints) || 0)),
+          members: Array.isArray(clan.members) ? JSON.parse(JSON.stringify(clan.members)) : []
+        };
+        localStorage.setItem(CLANS_VAULT_KEY, JSON.stringify(all));
+      } catch (e) {}
+    }
+    function addClanPvpPoints(points, reasonText) {
+      const pts = Math.max(1, Math.floor(Number(points) || 0));
+      if (!state || !state.clan) return 0;
+      state.clan.pvpPoints = Math.max(0, Math.floor(Number(state.clan.pvpPoints) || 0)) + pts;
+      syncClanToVault(state.clan);
+      if (typeof saveAccountVault === 'function') saveAccountVault();
+      if (reasonText) {
+        logEvent('victory', `🏆 Клан [${state.clan.tag}] получил +${fmtNum(pts)} PvP-очков (${reasonText}).`);
+      }
+      return pts;
+    }
+    function getClanRankingList() {
+      const all = loadAllClansVault();
+      if (state && state.clan && state.clan.id) {
+        all[state.clan.id] = {
+          id: state.clan.id,
+          name: state.clan.name,
+          tag: state.clan.tag,
+          createdAt: state.clan.createdAt || Date.now(),
+          pvpPoints: Math.max(0, Math.floor(Number(state.clan.pvpPoints) || 0)),
+          members: Array.isArray(state.clan.members) ? state.clan.members : []
+        };
+      }
+      return Object.values(all).sort((a, b) => (b.pvpPoints || 0) - (a.pvpPoints || 0));
+    }
+    function renderClanRankingCard() {
+      const list = getClanRankingList();
+      const myClanId = state && state.clan ? state.clan.id : null;
+      if (list.length === 0) {
+        return `
+          <div class="glass-panel rounded-2xl p-4 border border-amber-400/30 space-y-2">
+            <h3 class="text-sm font-bold text-amber-300">🏆 Рейтинг кланов (PvP-очки)</h3>
+            <p class="text-xs text-slate-400">Пока нет созданных кланов. Создайте первый клан — очки начисляются за победы в боях между игроками и сохраняются после вайпа.</p>
+          </div>
+        `;
+      }
+      return `
+        <div class="glass-panel rounded-2xl p-4 border border-amber-400/35 space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-sm font-bold text-amber-300">🏆 Рейтинг кланов (PvP-очки)</h3>
+            <span class="text-[10px] text-slate-400">Очки за победы в боях между игроками • Сохраняется при вайпе</span>
+          </div>
+          <div class="space-y-1.5">
+            ${list.slice(0, 30).map((c, idx) => {
+              const isMine = myClanId && c.id === myClanId;
+              const medal = idx === 0 ? '🥇' : (idx === 1 ? '🥈' : (idx === 2 ? '🥉' : `#${idx + 1}`));
+              const memCount = Array.isArray(c.members) ? c.members.length : 1;
+              return `
+                <div class="rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-xs border ${isMine ? 'bg-sky-950/60 border-sky-400/55' : 'bg-space-900/70 border-indigo-400/20'}">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <span class="font-extrabold text-amber-300 w-7 shrink-0 text-center">${medal}</span>
+                    <span class="px-1.5 py-0.5 rounded bg-sky-500/20 border border-sky-400/35 text-sky-200 text-[10px] font-extrabold shrink-0">[${c.tag || 'CLN'}]</span>
+                    <span class="font-bold text-white truncate">${c.name || 'Клан'}</span>
+                    <span class="text-[10px] text-slate-400 shrink-0">${memCount}/${CLAN_MAX_MEMBERS}</span>
+                  </div>
+                  <div class="font-extrabold text-amber-300 tabular-nums shrink-0">${fmtNum(c.pvpPoints || 0)} очк.</div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      `;
+    }
+
     function viewClans() {
       const myClan = state.clan || null;
       const bpBuffs = getActiveBonusPlanetBuffs();
@@ -5897,6 +6087,7 @@
                 `).join('')}
               </div>
             </div>
+            ${renderClanRankingCard()}
             ${renderBlackHoleAndRadiationsPanel()}
           </div>
         `;
@@ -5913,7 +6104,7 @@
                 <span class="px-2 py-0.5 rounded-lg bg-sky-500/25 border border-sky-400/50 text-sky-200 text-xs font-extrabold">[${myClan.tag}]</span>
                 <h2 class="text-xl sm:text-2xl font-extrabold text-white">${myClan.name}</h2>
               </div>
-              <p class="text-xs text-slate-300 mt-1">Участников: <strong>${members.length} / ${CLAN_MAX_MEMBERS}</strong> • Атака соклановцев запрещена</p>
+              <p class="text-xs text-slate-300 mt-1">Участников: <strong>${members.length} / ${CLAN_MAX_MEMBERS}</strong> • PvP-очки: <strong class="text-amber-300">${fmtNum(myClan.pvpPoints || 0)}</strong> • Атака соклановцев запрещена</p>
             </div>
             <button id="btn-clan-leave" type="button" class="px-3.5 py-2 rounded-xl text-xs font-bold bg-rose-500/20 border border-rose-400/40 text-rose-200 hover:bg-rose-500/35">Покинуть клан</button>
           </div>
@@ -5959,7 +6150,8 @@
               </div>
             ` : ''}
           </div>
-          ${renderBlackHoleAndRadiationsPanel()}
+          ${renderClanRankingCard()}
+            ${renderBlackHoleAndRadiationsPanel()}
         </div>
       `;
     }
@@ -5983,6 +6175,7 @@
             name,
             tag,
             createdAt: Date.now(),
+            pvpPoints: 0,
             members: [{ name: myNick, role: 'Лидер', planets: state.planets.length, fleet: getTotalFleet(), isMe: true }]
           };
           SoundFX.victory();
@@ -6066,6 +6259,7 @@
             }
             state.playerName = state.account.login;
             state.sessionActive = true;
+            if (typeof restoreAccountVault === 'function') restoreAccountVault(state.account.login);
             localStorage.setItem('ig_mp_name', state.playerName);
             if (window.igSyncOnlineName) window.igSyncOnlineName(state.playerName);
             saveState(); updateHeader(); renderView();
@@ -6264,6 +6458,7 @@
         const cryReward = 200 + Math.floor(Math.random() * 101); // 200-300
         const fragReward = 6 + Math.floor(Math.random() * 5);    // 6-10
         state.crystals = (Number(state.crystals) || 0) + cryReward;
+        state.earnedCrystals = (Number(state.earnedCrystals) || 0) + cryReward;
         state.speedFragments = getSpeedFragments() + fragReward;
 
         const drops = [`+${cryReward} крист.`, `+${fragReward} фрагм.`];
@@ -6499,7 +6694,8 @@
       try {
         const sp = new URLSearchParams(window.location.search);
         if (sp.get('wipe') === '1' || sp.get('reset') === '1') {
-          localStorage.clear();
+          if (typeof wipeGameKeepVault === 'function') wipeGameKeepVault(localStorage.getItem('ig_wipe_version'));
+          else localStorage.clear();
           window.location.replace(window.location.pathname);
         }
       } catch (e) {}
@@ -6516,7 +6712,7 @@
       `);
       document.querySelectorAll('[data-close-modal]').forEach(b => b.addEventListener('click', closeModal));
       document.getElementById('btn-confirm-full-wipe').addEventListener('click', () => {
-        try { localStorage.clear(); } catch (e) {}
+        try { if (typeof wipeGameKeepVault === 'function') wipeGameKeepVault(localStorage.getItem('ig_wipe_version')); else localStorage.clear(); } catch (e) {}
         window.location.reload();
       });
     }
@@ -6718,10 +6914,14 @@
         const prevWv = localStorage.getItem('ig_wipe_version');
         if (prevWv !== serverWv) {
           const hasOldSave = Object.keys(localStorage).some(
-            k => k !== 'ig_mp_token' && k !== 'ig_mp_name' && k !== 'ig_wipe_version'
+            k => k !== 'ig_mp_token' && k !== 'ig_mp_name' && k !== 'ig_wipe_version' && k !== 'ig_account_vaults' && k !== 'ig_last_account_login' && k !== 'ig_clans_vault'
           );
-          localStorage.clear();
-          localStorage.setItem('ig_wipe_version', serverWv);
+          if (typeof window.igWipeGameKeepVault === 'function') {
+            window.igWipeGameKeepVault(serverWv);
+          } else {
+            localStorage.clear();
+            localStorage.setItem('ig_wipe_version', serverWv);
+          }
           if (hasOldSave || prevWv !== null) {
             window.location.reload();
             return;
