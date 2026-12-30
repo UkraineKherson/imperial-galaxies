@@ -7,6 +7,7 @@ const crypto = require('crypto');
 
 const PORT = process.env.PORT || 3000;
 const SAVE_FILE = path.join(__dirname, 'save.json');
+const WIPE_VERSION = String(process.env.WIPE_VERSION || '1');
 
 const PROD_TABLE = {
   1:  { scrap: 1,  fleet: 1  },
@@ -23,10 +24,11 @@ const PROD_TABLE = {
 
 function getLevelProduction(level) {
   const l = Math.max(1, Math.floor(level || 1));
-  if (PROD_TABLE[l]) return PROD_TABLE[l];
+  const scrap = +Math.pow(1.2, l - 1).toFixed(3);
+  if (PROD_TABLE[l]) return { scrap, fleet: PROD_TABLE[l].fleet };
   const extra = l - 10;
   return {
-    scrap: Math.round(50 + extra * 9 + Math.pow(extra, 1.35) * 2),
+    scrap,
     fleet: Math.round(35 + extra * 6 + Math.pow(extra, 1.32) * 1.4)
   };
 }
@@ -107,12 +109,21 @@ function createFreshWorld() {
 let world = createFreshWorld();
 if (fs.existsSync(SAVE_FILE)) {
   try {
-    world = JSON.parse(fs.readFileSync(SAVE_FILE, 'utf8'));
-    console.log('Loaded save.json:', Object.keys(world.players).length, 'players');
+    const loaded = JSON.parse(fs.readFileSync(SAVE_FILE, 'utf8'));
+    if (String(loaded.wipeVersion || '1') !== WIPE_VERSION) {
+      console.log('WIPE_VERSION changed -> creating fresh world!');
+      world = createFreshWorld();
+      world.wipeVersion = WIPE_VERSION;
+      fs.writeFileSync(SAVE_FILE, JSON.stringify(world), 'utf8');
+    } else {
+      world = loaded;
+      console.log('Loaded save.json:', Object.keys(world.players).length, 'players');
+    }
   } catch (err) {
     console.warn('Could not load save.json, starting fresh:', err.message);
   }
 }
+world.wipeVersion = WIPE_VERSION;
 
 function saveWorld() {
   try {
@@ -143,13 +154,30 @@ function grantPlayerXp(player, shipsKilled) {
     player.talentPoints = (player.talentPoints || 0) + 1;
     const bonus = getLevelUpFleetReward(player.level);
     if (capital) capital.fleet += bonus;
+    const cryRegular = 10;
+    const cryMilestone = (player.level % 10 === 0) ? 200 : 0;
+    player.crystals = (player.crystals || 0) + cryRegular + cryMilestone;
+    player.speedFragments = (player.speedFragments || 0) + 1;
     pushLog(`${player.name} достиг ${player.level} ур. (+${bonus} флота на столицу)!`, 'upgrade');
   }
 }
 
-function getFlightDurationSec(from, to) {
+function getFleetSizeSpeedMult(ships) {
+  const s = Math.max(1, Number(ships) || 1);
+  if (s >= 1e12) return 0.30;
+  if (s >= 1e11) return 0.40;
+  if (s >= 1e9)  return 0.50;
+  if (s >= 1e8)  return 0.60;
+  if (s >= 1e6)  return 0.70;
+  if (s >= 1e5)  return 0.80;
+  if (s >= 1e3)  return 0.90;
+  return 1.00;
+}
+
+function getFlightDurationSec(from, to, ships = 1) {
   const dist = Math.hypot((to.x || 0) - (from.x || 0), (to.y || 0) - (from.y || 0));
-  return Math.max(8, Math.min(180, Math.round(dist * 0.8 + 6)));
+  const rawSec = (dist * 0.8 + 6) / 5; // +400% (x5) base speed
+  return Math.max(2, Math.round(rawSec / getFleetSizeSpeedMult(ships)));
 }
 
 function respawnOnePirate() {
@@ -219,6 +247,8 @@ setInterval(() => {
         if (target.ownerType === 'pirate') {
           const cry = Math.min(50, Math.max(8, Math.round(8 + target.level * 5 + Math.random() * 8)));
           attacker.crystals = (attacker.crystals || 0) + cry;
+          const frags = 2 + Math.floor(Math.random() * 4);
+          attacker.speedFragments = (attacker.speedFragments || 0) + frags;
           pushLog(`☠️ ${attacker.name} разгромил пиратов (${target.name}): +${cry} крист., +${lootScrap} обл.`, 'loot');
           setTimeout(respawnOnePirate, 5000);
         } else {
@@ -252,6 +282,35 @@ setInterval(saveWorld, 15000);
 
 const app = express();
 app.use(express.static(path.join(__dirname, 'public')));
+app.use(express.json());
+app.post('/api/register', async (req, res) => {
+  const { login, email, registeredAt } = req.body || {};
+  const cleanLogin = String(login || '').trim().slice(0, 32);
+  const cleanEmail = String(email || '').trim().slice(0, 100);
+  if (!cleanLogin || !cleanEmail) return res.status(400).json({ ok: false });
+  pushLog(`📝 Регистрация: ${cleanLogin} (${cleanEmail})`, 'info');
+  // Optional Gmail SMTP notification via Render Environment Variables:
+  // SMTP_USER, SMTP_PASS (Gmail App Password), NOTIFY_EMAIL
+  if (process.env.SMTP_USER && process.env.SMTP_PASS && process.env.NOTIFY_EMAIL) {
+    try {
+      const nodemailer = require('nodemailer');
+      const transporter = nodemailer.createTransport({
+        service: 'gmail',
+        auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS }
+      });
+      await transporter.sendMail({
+        from: process.env.SMTP_USER,
+        to: process.env.NOTIFY_EMAIL,
+        subject: `Император Галактик — новый игрок: ${cleanLogin}`,
+        text: `Зарегистрировался новый игрок:\nЛогин: ${cleanLogin}\nEmail: ${cleanEmail}\nДата: ${new Date(registeredAt || Date.now()).toLocaleString('ru-RU')}`
+      });
+    } catch (err) {
+      console.warn('Gmail notify failed:', err.message);
+    }
+  }
+  res.json({ ok: true });
+});
+
 const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: '*' } });
 
@@ -270,6 +329,7 @@ function publicSnapshot() {
 
   return {
     now: Date.now(),
+    wipeVersion: WIPE_VERSION,
     planets: world.planets.map(p => ({
       id: p.id, name: p.name, x: p.x, y: p.y, level: p.level,
       fleet: Math.floor(p.fleet), ownerId: p.ownerId, ownerType: p.ownerType,
@@ -370,7 +430,7 @@ io.on('connection', (socket) => {
     if (ships < 1) return socket.emit('err', 'Недостаточно кораблей.');
     origin.fleet -= ships;
     const spdMult = 1 + ((pl.talents?.speed || 0) * 0.06);
-    const dur = Math.max(5, Math.round(getFlightDurationSec(origin, target) / spdMult));
+    const dur = Math.max(2, Math.round(getFlightDurationSec(origin, target, ships) / spdMult));
     world.flights.push({
       uid: crypto.randomUUID(),
       type: isTransfer ? 'transfer' : 'attack',
