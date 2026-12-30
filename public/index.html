@@ -5191,6 +5191,13 @@
           state.playerName = login;
           localStorage.setItem('ig_mp_name', login);
           if (window.igSyncOnlineName) window.igSyncOnlineName(login);
+          try {
+            fetch('/api/register', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ login, email, registeredAt: Date.now() })
+            }).catch(() => {});
+          } catch (e) {}
           SoundFX.victory();
           showToast('Аккаунт создан!', `Добро пожаловать, ${login}!`, 'green');
           saveState();
