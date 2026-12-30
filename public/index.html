@@ -111,6 +111,26 @@
       border-radius: 9999px;
       background: radial-gradient(circle at 30% 28%, rgba(255,255,255,0.28) 0%, rgba(255,255,255,0.03) 38%, rgba(0,0,0,0.72) 86%);
     }
+  
+    body.galaxy-fullscreen-active {
+      overflow: hidden !important;
+    }
+    #galaxy-fullscreen-shell {
+      position: fixed;
+      inset: 0;
+      width: 100vw;
+      height: 100vh;
+      height: 100dvh;
+      z-index: 45;
+      background: #030614;
+      overflow: hidden;
+    }
+    #galaxy-fullscreen-shell #galaxy-3d-wrap {
+      width: 100% !important;
+      height: 100% !important;
+      border-radius: 0 !important;
+      border: none !important;
+    }
   </style>
 </head>
 <body class="bg-space-950 text-slate-100 antialiased selection:bg-cyan-500/30">
@@ -275,6 +295,7 @@
       // Starting resources (Section 3)
       initialState: {
         playerName: 'Император',
+        createdAt: Date.now(),
         scrap: 120,
         crystals: 200, // Demo balance for testing expeditions
         initialFleet: 25,
@@ -1195,11 +1216,12 @@
         galaxyTargets: generateGalaxyTargets(),
         inventory: [],
         equipped: {
-          attack: null,
-          defense: null,
-          production: null,
-          speed: null
+          attack: [],
+          defense: [],
+          production: [],
+          speed: []
         },
+        account: null,
         expeditions: [], // { uid, expId, startedAt, endsAt, claimed }
         flights: [],     // { uid, type: 'attack'|'return', originPlanetId, targetId, targetName, ships, startedAt, arrivesAt, resolved }
         events: [
@@ -1215,7 +1237,9 @@
     }
 
     let state = StorageAdapter.load() || createDefaultState();
-    let currentTab = 'home';
+    let currentTab = 'galaxy';
+    let lastNonGalaxyTab = 'home';
+    let galaxyListDrawerOpen = false;
     let invSort = 'rarity'; // rarity | category | bonus
     let invFilterCat = 'all';
     let lbMetric = 'rating'; // power | planets | fleet | wins | maxLevel
@@ -1268,7 +1292,14 @@
         state.neutralCaptureQuota = { count: 0, resetAt: Date.now() + GAME_CONFIG.neutralResetMs };
       }
       refreshNeutralQuota();
-      state.equipped = Object.assign(def.equipped, state.equipped || {});
+      const rawEq = state.equipped || {};
+      state.equipped = {};
+      Object.keys(GAME_CONFIG.categories).forEach(cat => {
+        const val = rawEq[cat];
+        if (Array.isArray(val)) state.equipped[cat] = val.filter(Boolean).slice(0, 5);
+        else if (typeof val === 'string' && val) state.equipped[cat] = [val];
+        else state.equipped[cat] = [];
+      });
       if (!Array.isArray(state.planets) || state.planets.length === 0) state.planets = def.planets;
       if (!Array.isArray(state.galaxyTargets)) state.galaxyTargets = def.galaxyTargets;
       if (!Array.isArray(state.inventory)) state.inventory = [];
@@ -1344,10 +1375,22 @@
     }
 
     // Bonus calculators
+    const MAX_EQUIP_PER_CAT = 5;
+    function getEquippedItems(cat) {
+      const raw = state.equipped?.[cat];
+      const ids = Array.isArray(raw) ? raw : (raw ? [raw] : []);
+      return ids.map(id => state.inventory.find(it => it.id === id)).filter(Boolean).slice(0, MAX_EQUIP_PER_CAT);
+    }
     function getEquippedItem(cat) {
-      const id = state.equipped[cat];
-      if (!id) return null;
-      return state.inventory.find(it => it.id === id) || null;
+      return getEquippedItems(cat)[0] || null;
+    }
+    function getEquippedBonus(cat) {
+      return getEquippedItems(cat).reduce((s, it) => s + (Number(it.bonus) || 0), 0);
+    }
+    function isItemEquipped(item) {
+      if (!item) return false;
+      const raw = state.equipped?.[item.category];
+      return Array.isArray(raw) ? raw.includes(item.id) : raw === item.id;
     }
     function getXpForNextLevel(level = state.emperorLevel) {
       return Math.round(GAME_CONFIG.xpBaseForLevel1 * Math.pow(GAME_CONFIG.xpGrowthFactor, Math.max(0, level - 1)));
@@ -1362,10 +1405,10 @@
     }
     function getBonuses() {
       const tb = getTalentBonuses();
-      const atk = (getEquippedItem('attack')?.bonus || 0) + tb.attack;
-      const def = (getEquippedItem('defense')?.bonus || 0) + tb.defense;
-      const prod = (getEquippedItem('production')?.bonus || 0) + tb.production;
-      const spd = (getEquippedItem('speed')?.bonus || 0) + tb.speed;
+      const atk = getEquippedBonus('attack') + tb.attack;
+      const def = getEquippedBonus('defense') + tb.defense;
+      const prod = getEquippedBonus('production') + tb.production;
+      const spd = getEquippedBonus('speed') + tb.speed;
       const lootDefense = tb.lootDefense || 0;
       const lootAttack = tb.lootAttack || 0;
       return { attack: atk, defense: def, production: prod, speed: spd, lootDefense, lootAttack, talents: tb };
@@ -1417,12 +1460,16 @@
     }
 
     function getLevelUpFleetReward(newLevel) {
-      // Account (player) level bonus: level 2 = 10 fleet, +70% up to level 20, then +40% after level 20
+      // Account (player) level bonus: +70% (L2-20), +40% (L21-40), +20% (L41+)
       if (newLevel <= 20) {
         return Math.round(10 * Math.pow(1.7, Math.max(0, newLevel - 2)));
       }
       const at20 = 10 * Math.pow(1.7, 18);
-      return Math.round(at20 * Math.pow(1.4, newLevel - 20));
+      if (newLevel <= 40) {
+        return Math.round(at20 * Math.pow(1.4, newLevel - 20));
+      }
+      const at40 = at20 * Math.pow(1.4, 20);
+      return Math.round(at40 * Math.pow(1.2, newLevel - 40));
     }
 
     function getBotPlayerLevel(bot) {
@@ -2036,21 +2083,58 @@
     function equipItem(itemId) {
       const item = state.inventory.find(i => i.id === itemId);
       if (!item) return;
-      state.equipped[item.category] = item.id;
+      if (!Array.isArray(state.equipped[item.category])) state.equipped[item.category] = [];
+      const arr = state.equipped[item.category];
+      if (arr.includes(item.id)) return;
+      if (arr.length < MAX_EQUIP_PER_CAT) {
+        arr.push(item.id);
+      } else {
+        // Replace weakest item in this category
+        let weakIdx = 0, weakBonus = Infinity;
+        arr.forEach((eid, idx) => {
+          const found = state.inventory.find(x => x.id === eid);
+          const b = found ? found.bonus : -1;
+          if (b < weakBonus) { weakBonus = b; weakIdx = idx; }
+        });
+        arr[weakIdx] = item.id;
+      }
       const cat = GAME_CONFIG.categories[item.category];
       SoundFX.click();
-      showToast('Экипировка надета', `${item.name} (${cat.short} +${item.bonus}%)`, 'green');
+      showToast('Экипировка надета', `${item.name} (${cat.short} +${item.bonus}%) • ${arr.length}/${MAX_EQUIP_PER_CAT}`, 'green');
       logEvent('info', `Надет предмет: ${item.name} (${cat.short} +${item.bonus}%).`);
       saveState();
       updateHeader();
       renderView();
     }
 
-    function unequipCategory(catId) {
-      if (!state.equipped[catId]) return;
-      state.equipped[catId] = null;
+    function unequipCategory(catId, itemId = null) {
+      if (!Array.isArray(state.equipped[catId])) state.equipped[catId] = [];
+      if (itemId) {
+        state.equipped[catId] = state.equipped[catId].filter(id => id !== itemId);
+      } else {
+        state.equipped[catId] = [];
+      }
       SoundFX.click();
-      showToast('Предмет снят', `Слот «${GAME_CONFIG.categories[catId].name}» свободен.`, 'cyan');
+      showToast('Предмет снят', `Категория «${GAME_CONFIG.categories[catId].name}»: ${state.equipped[catId].length}/${MAX_EQUIP_PER_CAT}.`, 'cyan');
+      saveState();
+      updateHeader();
+      renderView();
+    }
+
+    function equipBestAll() {
+      let totalEquipped = 0;
+      Object.keys(GAME_CONFIG.categories).forEach(catId => {
+        const best = state.inventory
+          .filter(it => it.category === catId)
+          .sort((a, b) => (b.bonus || 0) - (a.bonus || 0))
+          .slice(0, MAX_EQUIP_PER_CAT)
+          .map(it => it.id);
+        state.equipped[catId] = best;
+        totalEquipped += best.length;
+      });
+      SoundFX.loot();
+      showToast('Одето самое лучшее!', `Экипировано лучших предметов: ${totalEquipped} (до ${MAX_EQUIP_PER_CAT} на категорию).`, 'gold');
+      logEvent('info', `Автоэкипировка: надето ${totalEquipped} лучших предметов.`);
       saveState();
       updateHeader();
       renderView();
@@ -2450,7 +2534,7 @@
       if (!item) return;
       const r = GAME_CONFIG.rarities[item.rarity];
       const c = GAME_CONFIG.categories[item.category];
-      const isEq = state.equipped[item.category] === item.id;
+      const isEq = isItemEquipped(item);
 
       openModal(`
         <div class="flex items-start justify-between mb-4">
@@ -2591,7 +2675,11 @@
     // 7. VIEW RENDERERS (All 9 Sections)
     // =========================================================================
     function renderView() {
-      if (currentTab !== 'galaxy') disposeGalaxy3D();
+      if (currentTab !== 'galaxy') {
+        lastNonGalaxyTab = currentTab;
+        disposeGalaxy3D();
+      }
+      document.body.classList.toggle('galaxy-fullscreen-active', currentTab === 'galaxy');
       const main = document.getElementById('main-content');
       switch (currentTab) {
         case 'home':        main.innerHTML = viewHome(); bindHome(); break;
@@ -3303,158 +3391,165 @@
       listTargets.sort((a, b) => distFromOrigin(a) - distFromOrigin(b));
       const shownTargets = listTargets.slice(0, 12);
 
-      return `
-        <div class="space-y-3 sm:space-y-4">
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 class="text-xl sm:text-2xl font-extrabold text-white">Общая 3D-карта · ${GALAXY_COUNT} галактик (${allNodes.length} планет)</h2>
-              <p class="text-xs text-slate-400">Все 10 галактик рядом. Другие планеты нейтральные (серые), пока не подключён онлайн-сервер.</p>
-            </div>
-            <div class="flex flex-wrap items-center gap-2 text-[11px]">
-              <span class="flex items-center gap-1 text-emerald-300"><span class="w-2.5 h-2.5 rounded-full bg-emerald-400"></span> Ваши (${state.planets.length})</span>
-              <span class="flex items-center gap-1 text-slate-300"><span class="w-2.5 h-2.5 rounded-full bg-slate-400"></span> Нейтральные (${freeCount})</span>
-              <span class="flex items-center gap-1 text-pink-300"><span class="w-2.5 h-2.5 rounded-full bg-pink-400"></span> Слабые</span>
-              <span class="flex items-center gap-1 text-red-300"><span class="w-2.5 h-2.5 rounded-full bg-red-500"></span> Ваш ур.</span>
-              <span class="flex items-center gap-1 text-rose-300"><span class="w-2.5 h-2.5 rounded-full bg-rose-900 ring-1 ring-rose-500/70"></span> ×2+</span>
-              <span class="flex items-center gap-1 text-amber-300">👑 Столицы (${capCount})</span>
-            </div>
-          </div>
+      const q = refreshNeutralQuota();
+      const rem = getRemainingNeutralQuota();
+      const canBatch = rem > 0 && freeCount > 0;
+      const nextBatch = Math.min(GAME_CONFIG.neutralBatchLimit, rem, freeCount);
 
-          ${(() => {
-            const q = refreshNeutralQuota();
-            const rem = getRemainingNeutralQuota();
-            const canBatch = rem > 0 && freeCount > 0;
-            const nextBatch = Math.min(GAME_CONFIG.neutralBatchLimit, rem, freeCount);
-            return `
-              <div class="glass-panel rounded-2xl p-3 flex flex-wrap items-center justify-between gap-2.5 border border-slate-500/35">
-                <div class="text-xs text-slate-200 flex flex-wrap items-center gap-x-3 gap-y-1">
-                  <span>Свободных планет за 24ч: <strong class="${rem > 0 ? 'text-emerald-300' : 'text-rose-300'}">${q.count} / ${GAME_CONFIG.neutralDailyLimit}</strong></span>
-                  <span class="text-slate-400">Сброс через: <strong class="text-cyan-300 tabular-nums" data-countdown-end="${q.resetAt}">${fmtDuration((q.resetAt - Date.now()) / 1000)}</strong></span>
+      return `
+        <div id="galaxy-fullscreen-shell">
+          <div id="galaxy-3d-wrap" class="relative w-full h-full bg-[#030614] overflow-hidden touch-none select-none cursor-grab active:cursor-grabbing">
+            <div id="galaxy-3d-canvas-host" class="absolute inset-0"></div>
+            <div id="galaxy-3d-labels" class="absolute inset-0 pointer-events-none overflow-hidden"></div>
+            <div id="g3d-hover-tip" class="hidden absolute pointer-events-none z-30 -translate-x-1/2 -translate-y-full px-2.5 py-1 rounded-xl bg-space-950/92 border border-cyan-400/50 text-[11px] font-bold text-white shadow-2xl whitespace-nowrap"></div>
+
+            <!-- Top Floating Bar -->
+            <div class="absolute top-3 left-3 right-3 flex flex-wrap items-start justify-between gap-2 pointer-events-none z-20">
+              <div class="flex flex-wrap items-center gap-1.5 pointer-events-auto">
+                <button type="button" id="btn-g3d-exit" class="px-3 py-1.5 rounded-xl bg-space-950/88 hover:bg-space-850 border border-indigo-400/40 text-xs font-bold text-white backdrop-blur-md flex items-center gap-1.5 shadow-lg transition" title="Выйти из полноэкранной галактики (Esc)">
+                  <i data-lucide="arrow-left" class="w-4 h-4 text-cyan-300"></i>
+                  <span>Назад</span>
+                </button>
+                <div class="px-3 py-1.5 rounded-xl bg-space-950/80 border border-cyan-400/25 text-[11px] text-cyan-100 backdrop-blur-md flex items-center gap-2 shadow-lg">
+                  <span class="font-bold text-white">Галактика</span>
+                  <span class="text-slate-400 hidden sm:inline">· ${GALAXY_COUNT} гал. (${allNodes.length} планет)</span>
                 </div>
-                <button id="btn-capture-neutrals" type="button" class="px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition ${
+                <div class="px-2.5 py-1.5 rounded-xl bg-space-950/80 border border-slate-500/35 text-[11px] text-slate-200 backdrop-blur-md hidden md:flex items-center gap-2 shadow-lg">
+                  <span>Своб./24ч: <strong class="${rem > 0 ? 'text-emerald-300' : 'text-rose-300'}">${q.count}/${GAME_CONFIG.neutralDailyLimit}</strong></span>
+                  <span class="text-slate-500">|</span>
+                  <span class="text-slate-400 tabular-nums" data-countdown-end="${q.resetAt}">${fmtDuration((q.resetAt - Date.now()) / 1000)}</span>
+                </div>
+                <button id="btn-capture-neutrals" type="button" class="px-3 py-1.5 rounded-xl text-[11px] font-bold flex items-center gap-1.5 transition shadow-lg backdrop-blur-md ${
                   canBatch
-                    ? 'bg-gradient-to-r from-slate-200 via-emerald-300 to-cyan-300 text-space-950 hover:brightness-110 shadow-lg'
-                    : 'bg-slate-800/80 border border-slate-600/40 text-slate-400 cursor-not-allowed'
+                    ? 'bg-gradient-to-r from-slate-200 via-emerald-300 to-cyan-300 text-space-950 hover:brightness-110'
+                    : 'bg-space-950/80 border border-slate-600/40 text-slate-400 cursor-not-allowed'
                 }" ${canBatch ? '' : 'disabled'}>
                   <i data-lucide="flag" class="w-3.5 h-3.5"></i>
-                  <span>Захватить нейтральные (${canBatch ? `до ${nextBatch}` : '0'})</span>
+                  <span>Захватить (${canBatch ? `до ${nextBatch}` : '0'})</span>
                 </button>
               </div>
-            `;
-          })()}
 
-          ${galaxyAttackMode ? `
-            <div class="rounded-2xl border border-emerald-400/55 bg-emerald-950/65 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 shadow-lg">
-              <div class="flex items-center gap-2 text-xs text-emerald-100">
-                <i data-lucide="navigation" class="w-4 h-4 text-emerald-300 shrink-0"></i>
-                <span><strong>Отправить флот с ${origin.name} (${fmtNum(origin.fleet)} кор.):</strong> нажмите на любую планету — врага/нейтральную для атаки или свой замок для переброски.</span>
+              <div class="flex flex-wrap gap-1.5 pointer-events-auto">
+                <button type="button" id="btn-g3d-mode" class="px-2.5 py-1.5 rounded-xl bg-cyan-500/25 hover:bg-cyan-500/40 border border-cyan-400/50 text-[11px] font-bold text-cyan-100 backdrop-blur-md flex items-center gap-1 shadow-lg" title="Режим левой кнопки мыши">
+                  <i data-lucide="${galaxyCamMode === 'pan' ? 'move' : 'orbit'}" class="w-3.5 h-3.5"></i><span>${galaxyCamMode === 'pan' ? 'Полёт (ЛКМ)' : 'Вращать (ЛКМ)'}</span>
+                </button>
+                <button type="button" id="btn-g3d-reset" class="px-2.5 py-1.5 rounded-xl bg-space-950/85 hover:bg-space-850 border border-indigo-400/30 text-[11px] font-semibold text-slate-200 backdrop-blur-md flex items-center gap-1 shadow-lg" title="Центрировать камеру">
+                  <i data-lucide="rotate-ccw" class="w-3.5 h-3.5 text-cyan-300"></i><span class="hidden sm:inline">Центр</span>
+                </button>
+                <button type="button" id="btn-g3d-reroll" class="px-2.5 py-1.5 rounded-xl bg-space-950/85 hover:bg-space-850 border border-indigo-400/30 text-[11px] font-semibold text-slate-200 backdrop-blur-md flex items-center gap-1 shadow-lg" title="Пересоздать планеты острова">
+                  <i data-lucide="shuffle" class="w-3.5 h-3.5 text-amber-300"></i><span class="hidden sm:inline">Новый остров</span>
+                </button>
+                <button type="button" id="btn-g3d-list-toggle" class="px-2.5 py-1.5 rounded-xl bg-space-950/85 hover:bg-space-850 border border-indigo-400/35 text-[11px] font-bold text-white backdrop-blur-md flex items-center gap-1 shadow-lg" title="Список целей">
+                  <i data-lucide="list" class="w-3.5 h-3.5 text-amber-300"></i><span class="hidden sm:inline">Список</span>
+                </button>
               </div>
-              <button type="button" id="btn-cancel-atk-mode" class="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-slate-900/85 border border-slate-600/50 text-slate-200 hover:text-white">Отмена</button>
             </div>
-          ` : ''}
 
-          <!-- 3D Galaxy Island Viewport -->
-          <div class="glass-panel rounded-3xl p-2 sm:p-3 relative overflow-hidden">
-            <div id="galaxy-3d-wrap" class="relative w-full h-[380px] sm:h-[500px] rounded-2xl bg-[#030614] border border-indigo-400/25 overflow-hidden touch-none select-none cursor-grab active:cursor-grabbing">
-              <div id="galaxy-3d-canvas-host" class="absolute inset-0"></div>
-              <div id="galaxy-3d-labels" class="absolute inset-0 pointer-events-none overflow-hidden"></div>
-              <div id="g3d-hover-tip" class="hidden absolute pointer-events-none z-30 -translate-x-1/2 -translate-y-full px-2.5 py-1 rounded-xl bg-space-950/92 border border-cyan-400/50 text-[11px] font-bold text-white shadow-2xl whitespace-nowrap"></div>
-
-              <!-- Overlay Controls -->
-              <div class="absolute top-3 left-3 right-3 flex items-center justify-between gap-2 pointer-events-none z-20">
-                <div class="px-2.5 py-1 rounded-xl bg-space-950/80 border border-cyan-400/25 text-[10px] text-cyan-200 backdrop-blur-sm">
-                  Остров: ${allNodes.length} замков · Колёсико / щипок для зума
+            ${galaxyAttackMode ? `
+              <div class="absolute top-16 left-1/2 -translate-x-1/2 z-20 max-w-[92vw] rounded-2xl border border-emerald-400/55 bg-emerald-950/85 backdrop-blur-md px-4 py-2 flex flex-wrap items-center justify-between gap-2.5 shadow-2xl">
+                <div class="flex items-center gap-2 text-xs text-emerald-100">
+                  <i data-lucide="navigation" class="w-4 h-4 text-emerald-300 shrink-0"></i>
+                  <span><strong>Флот с ${origin.name} (${fmtNum(origin.fleet)} кор.):</strong> выберите планету на карте.</span>
                 </div>
-                <div class="flex gap-1.5 pointer-events-auto">
-                  <button type="button" id="btn-g3d-mode" class="px-2.5 py-1.5 rounded-xl bg-cyan-500/25 hover:bg-cyan-500/40 border border-cyan-400/50 text-[11px] font-bold text-cyan-100 backdrop-blur-sm flex items-center gap-1" title="Режим левой кнопки мыши">
-                    <i data-lucide="${galaxyCamMode === 'pan' ? 'move' : 'orbit'}" class="w-3.5 h-3.5"></i><span>${galaxyCamMode === 'pan' ? 'Полёт (ЛКМ)' : 'Вращать (ЛКМ)'}</span>
-                  </button>
-                  <button type="button" id="btn-g3d-reset" class="px-2.5 py-1.5 rounded-xl bg-space-950/85 hover:bg-space-850 border border-indigo-400/30 text-[11px] font-semibold text-slate-200 backdrop-blur-sm flex items-center gap-1" title="Центрировать камеру">
-                    <i data-lucide="rotate-ccw" class="w-3.5 h-3.5 text-cyan-300"></i><span class="hidden sm:inline">Центр</span>
-                  </button>
-                  <button type="button" id="btn-g3d-reroll" class="px-2.5 py-1.5 rounded-xl bg-space-950/85 hover:bg-space-850 border border-indigo-400/30 text-[11px] font-semibold text-slate-200 backdrop-blur-sm flex items-center gap-1" title="Пересоздать 120 планет острова">
-                    <i data-lucide="shuffle" class="w-3.5 h-3.5 text-amber-300"></i><span class="hidden sm:inline">Новый остров</span>
-                  </button>
-                </div>
+                <button type="button" id="btn-cancel-atk-mode" class="text-[11px] font-bold px-2.5 py-1 rounded-lg bg-slate-900/90 border border-slate-600/50 text-slate-200 hover:text-white">Отмена</button>
               </div>
-              <div id="galaxy-3d-fallback" class="hidden absolute inset-0 flex items-center justify-center p-6 text-center text-xs text-slate-300">
-                3D-режим недоступен в этом браузере. Используйте список планет ниже для атаки.
-              </div>
-            </div>
-          </div>
+            ` : ''}
 
-          <!-- Selected Planet Action Panel -->
-          ${sel ? `
-            <div class="glass-panel rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border ${selStyle.border}">
-              <div class="flex items-center gap-3.5">
-                <div class="planet-sphere w-14 h-14 shrink-0 shadow-lg border border-white/20" style="background: ${selStyle.sphere};"></div>
-                <div>
-                  <div class="flex flex-wrap items-center gap-2">
-                    <h3 class="text-lg font-bold text-white">${sel.name}</h3>
-                    <span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${selStyle.badge}">
-                      ${sel.isMine ? 'Ваша планета' : (sel.owner === 'neutral' ? 'Нейтральная (серая)' : `${sel.ownerName} • ${selStyle.label}`)}
-                    </span>
-                  </div>
-                  <p class="text-xs text-slate-400">${sel.system} • Уровень ${sel.level}</p>
-                  <div class="flex flex-wrap gap-3 mt-1.5 text-xs">
-                    <span class="text-slate-200">Флот: <strong class="${selStyle.text}">${isTargetScouted(sel) ? fmtNum(sel.fleet) : '??? (нужна разведка)'}</strong></span>
-                    ${!sel.isMine ? `<span class="text-amber-300">Трофей: +${fmtNum(sel.rewardScrap)} обломков${sel.owner === 'pirate' ? ' • 💎 до 50 крист. + 🎁 артефакт' : ''}</span>` : ''}
-                  </div>
-                </div>
+            <!-- Slide-over Target List Drawer -->
+            <div id="g3d-list-drawer" class="${galaxyListDrawerOpen ? '' : 'hidden'} absolute top-16 right-3 bottom-24 sm:bottom-28 w-[min(92vw,340px)] z-30 glass-panel rounded-2xl border border-indigo-400/30 p-3 flex flex-col gap-2.5 shadow-2xl">
+              <div class="flex items-center justify-between gap-2">
+                <h3 class="text-xs font-bold text-white flex items-center gap-1.5">
+                  <i data-lucide="compass" class="w-4 h-4 text-cyan-300"></i> Список целей
+                </h3>
+                <button type="button" id="btn-g3d-list-close" class="p-1 rounded-lg bg-space-900/70 hover:bg-space-800 text-slate-300 hover:text-white">
+                  <i data-lucide="x" class="w-4 h-4"></i>
+                </button>
               </div>
-              <div class="flex flex-wrap gap-2 shrink-0">
-                ${sel.isMine ? `
-                  <button type="button" id="btn-autocollect-10" data-dest-id="${sel.id}" class="px-4 py-2.5 rounded-xl text-xs font-bold bg-gradient-to-r from-violet-500 to-fuchsia-600 hover:brightness-110 text-white shadow-lg flex items-center gap-1.5">
-                    <i data-lucide="magnet" class="w-4 h-4"></i> Автосбор (10 ближайших)
-                  </button>
-                  <button type="button" id="btn-start-atk-mode" class="px-5 py-2.5 rounded-xl text-xs font-bold bg-gradient-to-r from-emerald-500 to-teal-600 hover:brightness-110 text-white shadow-lg flex items-center gap-1.5">
-                    <i data-lucide="navigation" class="w-4 h-4"></i> Отправить
-                  </button>
-                  <button type="button" data-goto-planet="${sel.id}" class="px-4 py-2.5 rounded-xl text-xs font-bold bg-cyan-500/20 border border-cyan-400/40 text-cyan-100">Управлять</button>
-                ` : (sel.isCapital ? `
-                  <div class="px-4 py-2.5 rounded-xl text-xs font-bold bg-amber-500/15 border border-amber-400/45 text-amber-200 flex items-center gap-1.5">
-                    <i data-lucide="shield-alert" class="w-4 h-4 text-amber-300"></i> Главная • Защита от разведки и атак
-                  </div>
-                ` : `
-                  <button type="button" data-scout-id="${sel.id}" class="px-4 py-2.5 rounded-xl text-xs font-bold bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/45 text-cyan-100 flex items-center gap-1.5">
-                    <i data-lucide="eye" class="w-4 h-4"></i> Разведка
-                  </button>
-                  <button type="button" data-attack-id="${sel.id}" class="px-5 py-2.5 rounded-xl text-xs font-bold bg-gradient-to-r from-rose-500 to-red-600 hover:brightness-110 text-white shadow-lg flex items-center gap-1.5">
-                    <i data-lucide="swords" class="w-4 h-4"></i> Атаковать
-                  </button>
-                `)}
+              <div class="flex flex-wrap items-center gap-1">
+                <button type="button" data-gfilter="nearest" class="px-2 py-1 rounded-lg text-[10px] font-semibold ${galaxyListFilter === 'nearest' ? 'bg-cyan-500 text-space-950' : 'bg-space-850 text-slate-300 border border-indigo-400/20'}">Ближайшие</button>
+                <button type="button" data-gfilter="lv1" class="px-2 py-1 rounded-lg text-[10px] font-semibold ${galaxyListFilter === 'lv1' ? 'bg-amber-400 text-space-950' : 'bg-space-850 text-slate-300 border border-indigo-400/20'}">Ур. 1 (${lv1Count})</button>
+                <button type="button" data-gfilter="free" class="px-2 py-1 rounded-lg text-[10px] font-semibold ${galaxyListFilter === 'free' ? 'bg-emerald-400 text-space-950' : 'bg-space-850 text-slate-300 border border-indigo-400/20'}">Свободные (${freeCount})</button>
+                <button type="button" data-gfilter="enemy" class="px-2 py-1 rounded-lg text-[10px] font-semibold ${galaxyListFilter === 'enemy' ? 'bg-rose-500 text-white' : 'bg-space-850 text-slate-300 border border-indigo-400/20'}">Враги (${enemyCount})</button>
+              </div>
+              <div class="flex-1 overflow-y-auto space-y-1.5 pr-1">
+                ${shownTargets.map(t => {
+                  const isSel = t.id === selectedGalaxyPlanetId;
+                  const tst = getThreatStyle({ ...t, isMine: false });
+                  return `
+                    <button type="button" data-pick-target="${t.id}" class="w-full text-left rounded-xl p-2 border transition ${
+                      isSel
+                        ? 'bg-white/15 ' + tst.border
+                        : 'bg-space-950/60 border-indigo-400/15 hover:border-cyan-400/35'
+                    }">
+                      <div class="flex items-center justify-between gap-1">
+                        <span class="text-xs font-bold text-white truncate flex items-center gap-1.5">
+                          <span class="w-2 h-2 rounded-full ${tst.dot} shrink-0"></span>${t.name}
+                        </span>
+                        <span class="text-[9px] font-bold px-1.5 py-0.5 rounded bg-black/40 ${tst.text}">Ур.${t.level}</span>
+                      </div>
+                      <div class="text-[10px] ${tst.text} mt-0.5">${t.owner === 'neutral' ? 'Нейтральная' : tst.short} • ${fmtNum(t.fleet)} кор.</div>
+                    </button>
+                  `;
+                }).join('')}
               </div>
             </div>
-          ` : ''}
 
-          <!-- Filterable quick target list -->
-          <div class="space-y-2.5">
-            <div class="flex flex-wrap items-center gap-1.5">
-              <button type="button" data-gfilter="nearest" class="px-3 py-1.5 rounded-xl text-xs font-semibold ${galaxyListFilter === 'nearest' ? 'bg-cyan-500 text-space-950' : 'bg-space-850 text-slate-300 border border-indigo-400/20'}">Ближайшие</button>
-              <button type="button" data-gfilter="lv1" class="px-3 py-1.5 rounded-xl text-xs font-semibold ${galaxyListFilter === 'lv1' ? 'bg-amber-400 text-space-950' : 'bg-space-850 text-slate-300 border border-indigo-400/20'}">Ур. 1 (${lv1Count})</button>
-              <button type="button" data-gfilter="free" class="px-3 py-1.5 rounded-xl text-xs font-semibold ${galaxyListFilter === 'free' ? 'bg-emerald-400 text-space-950' : 'bg-space-850 text-slate-300 border border-indigo-400/20'}">Свободные (${freeCount})</button>
-              <button type="button" data-gfilter="enemy" class="px-3 py-1.5 rounded-xl text-xs font-semibold ${galaxyListFilter === 'enemy' ? 'bg-rose-500 text-white' : 'bg-space-850 text-slate-300 border border-indigo-400/20'}">Враги (${enemyCount})</button>
-            </div>
-            <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2">
-              ${shownTargets.map(t => {
-                const isSel = t.id === selectedGalaxyPlanetId;
-                const tst = getThreatStyle({ ...t, isMine: false });
-                return `
-                  <button type="button" data-pick-target="${t.id}" class="text-left rounded-xl p-2.5 border transition ${
-                    isSel
-                      ? 'bg-white/10 ' + tst.border
-                      : 'glass-panel border-indigo-400/15 hover:border-cyan-400/35'
-                  }">
-                    <div class="flex items-center justify-between gap-1">
-                      <span class="text-xs font-bold text-white truncate flex items-center gap-1.5">
-                        <span class="w-2 h-2 rounded-full ${tst.dot} shrink-0"></span>${t.name}
+            <!-- Floating Bottom Selected Planet Action Panel -->
+            ${sel ? `
+              <div class="absolute bottom-3 left-3 right-3 sm:right-auto sm:max-w-3xl z-20 glass-panel rounded-2xl p-3 sm:p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border ${selStyle.border} shadow-2xl">
+                <div class="flex items-center gap-3 min-w-0">
+                  <div class="planet-sphere w-11 h-11 sm:w-12 sm:h-12 shrink-0 shadow-lg border border-white/20" style="background: ${selStyle.sphere};"></div>
+                  <div class="min-w-0">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <h3 class="text-sm sm:text-base font-bold text-white truncate">${sel.name}</h3>
+                      <span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${selStyle.badge}">
+                        ${sel.isMine ? 'Ваша планета' : (sel.owner === 'neutral' ? 'Нейтральная' : `${sel.ownerName} • ${selStyle.label}`)}
                       </span>
-                      <span class="text-[9px] font-bold px-1.5 py-0.5 rounded bg-black/40 ${tst.text}">Ур.${t.level}</span>
                     </div>
-                    <div class="text-[10px] ${tst.text} mt-0.5">${t.owner === 'neutral' ? 'Нейтральная' : tst.short} • ${fmtNum(t.fleet)} кор.</div>
-                  </button>
-                `;
-              }).join('')}
+                    <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 mt-0.5 text-[11px]">
+                      <span class="text-slate-400">${sel.system} • Ур. ${sel.level}</span>
+                      <span class="text-slate-200">Флот: <strong class="${selStyle.text}">${isTargetScouted(sel) ? fmtNum(sel.fleet) : '???'}</strong></span>
+                      ${!sel.isMine ? `<span class="text-amber-300">+${fmtNum(sel.rewardScrap)} обл.${sel.owner === 'pirate' ? ' • 💎 до 50 • 🎁 арт.' : ''}</span>` : ''}
+                    </div>
+                  </div>
+                </div>
+                <div class="flex flex-wrap gap-1.5 shrink-0">
+                  ${sel.isMine ? `
+                    <button type="button" id="btn-autocollect-10" data-dest-id="${sel.id}" class="px-3 py-2 rounded-xl text-[11px] font-bold bg-gradient-to-r from-violet-500 to-fuchsia-600 hover:brightness-110 text-white shadow-lg flex items-center gap-1">
+                      <i data-lucide="magnet" class="w-3.5 h-3.5"></i> Автосбор (10)
+                    </button>
+                    <button type="button" id="btn-start-atk-mode" class="px-3.5 py-2 rounded-xl text-[11px] font-bold bg-gradient-to-r from-emerald-500 to-teal-600 hover:brightness-110 text-white shadow-lg flex items-center gap-1">
+                      <i data-lucide="navigation" class="w-3.5 h-3.5"></i> Отправить
+                    </button>
+                    <button type="button" data-goto-planet="${sel.id}" class="px-3 py-2 rounded-xl text-[11px] font-bold bg-cyan-500/20 border border-cyan-400/40 text-cyan-100">Управлять</button>
+                  ` : (sel.isCapital ? `
+                    <div class="px-3 py-2 rounded-xl text-[11px] font-bold bg-amber-500/15 border border-amber-400/45 text-amber-200 flex items-center gap-1.5">
+                      <i data-lucide="shield-alert" class="w-3.5 h-3.5 text-amber-300"></i> Столица • Защита
+                    </div>
+                  ` : `
+                    <button type="button" data-scout-id="${sel.id}" class="px-3 py-2 rounded-xl text-[11px] font-bold bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/45 text-cyan-100 flex items-center gap-1">
+                      <i data-lucide="eye" class="w-3.5 h-3.5"></i> Разведка
+                    </button>
+                    <button type="button" data-attack-id="${sel.id}" class="px-4 py-2 rounded-xl text-[11px] font-bold bg-gradient-to-r from-rose-500 to-red-600 hover:brightness-110 text-white shadow-lg flex items-center gap-1">
+                      <i data-lucide="swords" class="w-3.5 h-3.5"></i> Атаковать
+                    </button>
+                  `)}
+                </div>
+              </div>
+            ` : ''}
+
+            <!-- Compact Legend (Desktop) -->
+            <div class="hidden xl:flex absolute bottom-3 right-3 z-20 glass-panel rounded-xl px-3 py-2 flex-wrap items-center gap-2.5 text-[10px] border border-indigo-400/20 shadow-lg pointer-events-none">
+              <span class="flex items-center gap-1 text-emerald-300"><span class="w-2 h-2 rounded-full bg-emerald-400"></span> Ваши (${state.planets.length})</span>
+              <span class="flex items-center gap-1 text-slate-300"><span class="w-2 h-2 rounded-full bg-slate-400"></span> Нейтр. (${freeCount})</span>
+              <span class="flex items-center gap-1 text-pink-300"><span class="w-2 h-2 rounded-full bg-pink-400"></span> Слабые</span>
+              <span class="flex items-center gap-1 text-red-300"><span class="w-2 h-2 rounded-full bg-red-500"></span> Ваш ур.</span>
+              <span class="flex items-center gap-1 text-rose-300"><span class="w-2 h-2 rounded-full bg-rose-900 ring-1 ring-rose-500/70"></span> ×2+</span>
+              <span class="flex items-center gap-1 text-amber-300">👑 ${capCount}</span>
+            </div>
+
+            <div id="galaxy-3d-fallback" class="hidden absolute inset-0 flex items-center justify-center p-6 text-center text-xs text-slate-300">
+              3D-режим недоступен в этом браузере. Используйте кнопку «Список» выше для атаки.
             </div>
           </div>
         </div>
@@ -3951,6 +4046,34 @@
 
     function bindGalaxy() {
       initGalaxy3D();
+      const exitBtn = document.getElementById('btn-g3d-exit');
+      if (exitBtn) {
+        exitBtn.addEventListener('click', () => {
+          SoundFX.click();
+          galaxyListDrawerOpen = false;
+          galaxyAttackMode = false;
+          currentTab = lastNonGalaxyTab || 'home';
+          renderNav();
+          renderView();
+        });
+      }
+      const listToggle = document.getElementById('btn-g3d-list-toggle');
+      const listDrawer = document.getElementById('g3d-list-drawer');
+      if (listToggle && listDrawer) {
+        listToggle.addEventListener('click', () => {
+          SoundFX.click();
+          galaxyListDrawerOpen = !galaxyListDrawerOpen;
+          listDrawer.classList.toggle('hidden', !galaxyListDrawerOpen);
+        });
+      }
+      const listClose = document.getElementById('btn-g3d-list-close');
+      if (listClose && listDrawer) {
+        listClose.addEventListener('click', () => {
+          SoundFX.click();
+          galaxyListDrawerOpen = false;
+          listDrawer.classList.add('hidden');
+        });
+      }
       const autoBtn = document.getElementById('btn-autocollect-10');
       if (autoBtn) {
         autoBtn.addEventListener('click', () => autoCollectFromNearest10(autoBtn.dataset.destId));
@@ -4134,35 +4257,44 @@
         <div class="space-y-4">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 class="text-xl sm:text-2xl font-extrabold text-white">Инвентарь Императора</h2>
-              <p class="text-xs text-slate-400">Личная экипировка усиливает всю вашу империю (4 слота).</p>
+              <h2 class="text-xl sm:text-2xl font-extrabold text-white">Одежда и инвентарь Императора</h2>
+              <p class="text-xs text-slate-400">По 5 слотов на каждую категорию (всего до 20 предметов одновременно).</p>
             </div>
-            <button type="button" data-goto="expeditions" class="px-3.5 py-2 rounded-xl text-xs font-bold bg-fuchsia-500/20 border border-fuchsia-400/40 text-fuchsia-200">
-              Добыть в экспедиции →
-            </button>
+            <div class="flex flex-wrap gap-2">
+              <button type="button" id="btn-equip-best" class="px-3.5 py-2 rounded-xl text-xs font-bold bg-gradient-to-r from-amber-500 to-yellow-400 text-space-950 shadow-lg hover:brightness-110">
+                ★ Одеть самое лучшее
+              </button>
+              <button type="button" data-goto="expeditions" class="px-3.5 py-2 rounded-xl text-xs font-bold bg-fuchsia-500/20 border border-fuchsia-400/40 text-fuchsia-200">
+                Добыть в экспедиции →
+              </button>
+            </div>
           </div>
 
-          <!-- 4 Equipment Slots -->
-          <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <!-- 4 Categories × 5 Equipment Slots -->
+          <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
             ${Object.values(GAME_CONFIG.categories).map(cat => {
-              const eq = getEquippedItem(cat.id);
-              const r = eq ? GAME_CONFIG.rarities[eq.rarity] : null;
+              const eqList = getEquippedItems(cat.id);
+              const totalBonus = getEquippedBonus(cat.id);
               return `
-                <div class="rounded-2xl p-3.5 ${eq ? r.frame : 'glass-panel border-dashed border-slate-600/60'} flex flex-col justify-between min-h-[118px]">
-                  <div class="flex items-center justify-between text-[11px] mb-2">
-                    <span class="font-semibold ${cat.color} flex items-center gap-1">
+                <div class="glass-panel rounded-2xl p-3.5 border border-indigo-400/25 flex flex-col gap-2">
+                  <div class="flex items-center justify-between text-[11px] border-b border-indigo-400/15 pb-1.5">
+                    <span class="font-bold ${cat.color} flex items-center gap-1">
                       <i data-lucide="${cat.icon}" class="w-3.5 h-3.5"></i> ${cat.name}
                     </span>
-                    ${eq ? `<button type="button" data-unequip="${cat.id}" class="text-[10px] text-slate-300 hover:text-white underline">Снять</button>` : ''}
+                    <span class="text-white font-extrabold">${eqList.length}/5 • +${totalBonus}%</span>
                   </div>
-                  ${eq ? `
-                    <div class="cursor-pointer" data-inspect-item="${eq.id}">
-                      <div class="text-xs font-bold text-white leading-snug">${eq.name}</div>
-                      <div class="text-sm font-extrabold ${r.color} mt-0.5">+${eq.bonus}%</div>
-                    </div>
-                  ` : `
-                    <div class="text-xs text-slate-500">Слот пуст</div>
-                  `}
+                  <div class="space-y-1">
+                    ${[0,1,2,3,4].map(slotIdx => {
+                      const eq = eqList[slotIdx];
+                      if (!eq) return `<div class="rounded-lg bg-space-900/50 border border-dashed border-slate-700/70 px-2 py-1 text-[10px] text-slate-500">Слот ${slotIdx + 1}: пусто</div>`;
+                      const r = GAME_CONFIG.rarities[eq.rarity];
+                      return `<div class="rounded-lg bg-black/35 border border-white/10 px-2 py-1 flex items-center justify-between gap-1 text-[10px]">
+                        <span class="truncate cursor-pointer ${r.color} font-semibold" data-inspect-item="${eq.id}">${eq.name} (+${eq.bonus}%)</span>
+                        <button type="button" data-unequip="${cat.id}" data-unequip-id="${eq.id}" class="text-slate-400 hover:text-white shrink-0">✕</button>
+                      </div>`;
+                    }).join('')}
+                  </div>
+                  ${eqList.length > 0 ? `<button type="button" data-unequip="${cat.id}" class="text-[10px] text-slate-400 hover:text-white underline self-end">Снять все</button>` : ''}
                 </div>
               `;
             }).join('')}
@@ -4189,7 +4321,7 @@
               ${items.map(it => {
                 const r = GAME_CONFIG.rarities[it.rarity];
                 const c = GAME_CONFIG.categories[it.category];
-                const isEq = state.equipped[it.category] === it.id;
+                const isEq = isItemEquipped(it);
                 return `
                   <div class="rounded-2xl p-3.5 ${r.frame} flex flex-col justify-between gap-3">
                     <div class="flex items-start gap-3 cursor-pointer" data-inspect-item="${it.id}">
@@ -4207,7 +4339,7 @@
                     </div>
                     <div class="flex gap-2">
                       ${isEq
-                        ? `<button type="button" data-unequip="${it.category}" class="flex-1 py-2 rounded-xl text-xs font-bold bg-slate-800/80 border border-slate-600/50 text-slate-200 hover:bg-slate-700">Снять</button>`
+                        ? `<button type="button" data-unequip="${it.category}" data-unequip-id="${it.id}" class="flex-1 py-2 rounded-xl text-xs font-bold bg-slate-800/80 border border-slate-600/50 text-slate-200 hover:bg-slate-700">Снять</button>`
                         : `<button type="button" data-equip="${it.id}" class="flex-1 py-2 rounded-xl text-xs font-bold bg-cyan-500/25 border border-cyan-400/40 text-cyan-100 hover:bg-cyan-500/40">Надеть</button>`
                       }
                       <button type="button" data-inspect-item="${it.id}" class="px-3 py-2 rounded-xl text-xs bg-black/30 border border-white/10 text-slate-300 hover:text-white">Инфо</button>
@@ -4228,7 +4360,9 @@
     }
     function bindInventory() {
       document.querySelectorAll('[data-equip]').forEach(b => b.addEventListener('click', () => equipItem(b.dataset.equip)));
-      document.querySelectorAll('[data-unequip]').forEach(b => b.addEventListener('click', () => unequipCategory(b.dataset.unequip)));
+      const bestBtn = document.getElementById('btn-equip-best');
+      if (bestBtn) bestBtn.addEventListener('click', () => equipBestAll());
+      document.querySelectorAll('[data-unequip]').forEach(b => b.addEventListener('click', () => unequipCategory(b.dataset.unequip, b.dataset.unequipId || null)));
       document.querySelectorAll('[data-inspect-item]').forEach(b => b.addEventListener('click', () => openItemModal(b.dataset.inspectItem)));
       document.querySelectorAll('[data-inv-cat]').forEach(b => b.addEventListener('click', () => {
         invFilterCat = b.dataset.invCat;
@@ -4260,7 +4394,7 @@
               <div>
                 <div class="text-xs uppercase tracking-widest text-amber-400 font-semibold">Уровень и опыт Императора</div>
                 <h2 class="text-2xl font-extrabold text-white mt-0.5">Уровень ${state.emperorLevel}</h2>
-                <p class="text-xs text-slate-300 mt-0.5">1 уничтоженный вражеский корабль = 1 опыт (+20% за след. ур.). Каждый уровень игрока (аккаунта) даёт +1 талант и доп. флот (от 10 кор., +70% до 20 ур., далее +40%), а каждый 10-й уровень — Артефакт (5 серых 100%, 3 зелёных 50%, 1 красная 10%).</p>
+                <p class="text-xs text-slate-300 mt-0.5">1 уничтоженный вражеский корабль = 1 опыт (+20% за след. ур.). Каждый уровень игрока (аккаунта) даёт +1 талант и доп. флот (от 10 кор., +70% до 20 ур., +40% с 21 по 40 ур., +20% после 40 ур.), а каждый 10-й уровень — Артефакт (5 серых 100%, 3 зелёных 50%, 1 красная 10%).</p>
               </div>
               <div class="px-4 py-2.5 rounded-2xl bg-amber-500/20 border border-amber-400/45 text-center shrink-0">
                 <div class="text-[10px] text-amber-200 uppercase font-bold">Свободные очки</div>
@@ -4351,6 +4485,7 @@
               </div>
               <div>
                 <h2 class="text-2xl font-extrabold text-white">${state.playerName}</h2>
+                <p class="text-[11px] text-cyan-300/90 mt-0.5">Дата создания аккаунта: <strong>${fmtAccountDate((state.account && state.account.registeredAt) || state.createdAt)}</strong></p>
                 <p class="text-xs text-cyan-300">Уровень Императора: ${state.emperorLevel} (опыт: ${fmtNum(state.emperorXp)}/${fmtNum(getXpForNextLevel(state.emperorLevel))}) • Мощь: ${fmtNum(getEmpirePower())}</p>
                 <p class="text-[11px] text-slate-400 mt-0.5">Регистрация: ${fmtDate(state.createdAt)}</p>
               </div>
@@ -4358,6 +4493,35 @@
             <button id="btn-rename" type="button" class="px-3.5 py-2 rounded-xl text-xs font-semibold bg-space-800 border border-indigo-400/30 text-slate-200 hover:text-white">
               Изменить имя
             </button>
+          </div>
+
+          <!-- Account Registration (Email, Password, Login) -->
+          <div class="glass-panel rounded-2xl p-4 sm:p-5 border border-cyan-400/30 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h3 class="text-sm font-bold text-white flex items-center gap-2">
+                <i data-lucide="user-check" class="w-4 h-4 text-cyan-400"></i> Аккаунт игрока (Логин / Email / Пароль)
+              </h3>
+              ${state.account ? `<span class="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 font-semibold">Аккаунт привязан</span>` : `<span class="text-[11px] text-amber-300">Не зарегистрирован</span>`}
+            </div>
+            ${state.account ? `
+              <div class="flex flex-wrap items-center justify-between gap-3 text-xs bg-space-900/70 rounded-xl p-3 border border-indigo-400/20">
+                <div>
+                  <div>Логин: <strong class="text-white">${state.account.login}</strong></div>
+                  <div class="text-slate-400 mt-0.5">Email: <span class="text-cyan-300">${state.account.email}</span></div>
+                </div>
+                <button id="btn-acct-logout" type="button" class="px-3 py-1.5 rounded-lg bg-rose-500/20 border border-rose-400/40 text-rose-200 hover:bg-rose-500/30 font-semibold">Выйти</button>
+              </div>
+            ` : `
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <input id="reg-login" type="text" maxlength="24" placeholder="Логин (никнейм)" value="${state.playerName || ''}" class="rounded-xl bg-space-900 border border-indigo-400/30 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400" />
+                <input id="reg-email" type="email" placeholder="Email" class="rounded-xl bg-space-900 border border-indigo-400/30 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400" />
+                <input id="reg-pass" type="password" placeholder="Пароль (от 4 симв.)" class="rounded-xl bg-space-900 border border-indigo-400/30 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400" />
+              </div>
+              <button id="btn-reg-submit" type="button" class="w-full sm:w-auto px-5 py-2 rounded-xl text-xs font-bold bg-gradient-to-r from-cyan-500 to-blue-600 text-white hover:brightness-110">
+                Зарегистрироваться / Сохранить аккаунт
+              </button>
+              <p class="text-[10px] text-slate-500">Локальное сохранение профиля в браузере (пароль хэшируется и не хранится в открытом виде).</p>
+            `}
           </div>
 
           <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
@@ -4435,6 +4599,9 @@
           const val = document.getElementById('inp-new-name').value.trim();
           if (val) {
             state.playerName = val;
+            if (state.account) state.account.login = val;
+            localStorage.setItem('ig_mp_name', val);
+            if (window.igSyncOnlineName) window.igSyncOnlineName(val);
             saveState();
             updateHeader();
             renderView();
@@ -4442,6 +4609,38 @@
           closeModal();
         });
       });
+
+      const regBtn = document.getElementById('btn-reg-submit');
+      if (regBtn) {
+        regBtn.addEventListener('click', () => {
+          const login = (document.getElementById('reg-login')?.value || '').trim();
+          const email = (document.getElementById('reg-email')?.value || '').trim();
+          const pass = document.getElementById('reg-pass')?.value || '';
+          if (login.length < 2) return showToast('Ошибка', 'Логин должен быть не короче 2 символов.', 'red');
+          if (!email.includes('@') || email.length < 5) return showToast('Ошибка', 'Введите корректный email.', 'red');
+          if (pass.length < 4) return showToast('Ошибка', 'Пароль должен быть не короче 4 символов.', 'red');
+          let h = 2166136261;
+          for (let i = 0; i < pass.length; i++) { h ^= pass.charCodeAt(i); h = Math.imul(h, 16777619); }
+          state.account = { login, email, passHash: (h >>> 0).toString(16), registeredAt: Date.now() };
+          state.playerName = login;
+          localStorage.setItem('ig_mp_name', login);
+          if (window.igSyncOnlineName) window.igSyncOnlineName(login);
+          SoundFX.victory();
+          showToast('Аккаунт создан!', `Добро пожаловать, ${login}!`, 'green');
+          saveState();
+          updateHeader();
+          renderView();
+        });
+      }
+      const logoutBtn = document.getElementById('btn-acct-logout');
+      if (logoutBtn) {
+        logoutBtn.addEventListener('click', () => {
+          state.account = null;
+          showToast('Вы вышли из аккаунта', 'Можете войти или зарегистрировать новый.', 'cyan');
+          saveState();
+          renderView();
+        });
+      }
 
       document.getElementById('btn-export-save').addEventListener('click', () => {
         const txt = JSON.stringify(state, null, 2);
@@ -4842,6 +5041,154 @@
       renderView();
       startGameLoop();
     });
+  
+    window.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape' || currentTab !== 'galaxy') return;
+      const modal = document.getElementById('modal-overlay');
+      if (modal && !modal.classList.contains('hidden')) return;
+      if (galaxyListDrawerOpen) {
+        galaxyListDrawerOpen = false;
+        const dr = document.getElementById('g3d-list-drawer');
+        if (dr) dr.classList.add('hidden');
+        return;
+      }
+      galaxyAttackMode = false;
+      currentTab = lastNonGalaxyTab || 'home';
+      renderNav();
+      renderView();
+    });
+  
+    function fmtAccountDate(ts) {
+      if (!ts) return 'Не указана';
+      try {
+        return new Date(Number(ts)).toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric' });
+      } catch (e) {
+        return 'Не указана';
+      }
+    }
+
+    function escHtmlSafe(str) {
+      return String(str == null ? '' : str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    window.igOpenOnlinePlayer = function(info) {
+      if (!info) return;
+      const myNick = (state.account && state.account.login) ? state.account.login : state.playerName;
+      const targetName = String(info.name || 'Император').trim();
+      const isMe = Boolean(info.isMe) || (targetName.toLowerCase() === String(myNick || '').trim().toLowerCase());
+      const escName = escHtmlSafe(targetName);
+
+      // Try finding player's capital planet locally on the 3D galaxy map
+      let localCap = null;
+      if (isMe) {
+        localCap = state.planets.find(p => p.isCapital) || state.planets[0] || null;
+      } else {
+        localCap = state.galaxyTargets.find(t => t.ownerName && t.ownerName.toLowerCase() === targetName.toLowerCase() && t.isCapital)
+          || state.galaxyTargets.find(t => t.ownerName && t.ownerName.toLowerCase() === targetName.toLowerCase())
+          || null;
+      }
+
+      const levelVal = isMe ? state.emperorLevel : (info.level || 1);
+      const planetsVal = isMe ? state.planets.length : (info.planets ?? '—');
+      const fleetVal = isMe ? getTotalFleet() : (info.fleet ?? '—');
+      const ratingVal = isMe ? calcPlayerRating() : (info.rating != null ? Number(info.rating).toFixed(2) : '—');
+      const winsVal = isMe ? (state.stats?.wins || 0) : (info.wins ?? 0);
+      const createdTs = isMe
+        ? ((state.account && state.account.registeredAt) || state.createdAt || null)
+        : (info.createdAt || null);
+      const createdStr = fmtAccountDate(createdTs);
+
+      SoundFX.click();
+      openModal(`
+        <div class="space-y-4">
+          <div class="flex items-center gap-3.5">
+            <div class="w-14 h-14 rounded-2xl bg-gradient-to-br ${isMe ? 'from-cyan-400 via-blue-500 to-violet-600' : 'from-emerald-400 via-teal-500 to-cyan-600'} flex items-center justify-center shadow-lg shrink-0">
+              <i data-lucide="${isMe ? 'crown' : 'user-check'}" class="w-7 h-7 text-white"></i>
+            </div>
+            <div class="min-w-0">
+              <div class="flex flex-wrap items-center gap-2">
+                <h3 class="text-lg font-extrabold text-white truncate">${escName}</h3>
+                <span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${isMe ? 'bg-cyan-500/20 text-cyan-200 border border-cyan-400/40' : 'bg-emerald-500/20 text-emerald-200 border border-emerald-400/40'}">${isMe ? 'Вы' : 'Онлайн'}</span>
+              </div>
+              <p class="text-xs text-slate-400 mt-0.5">Никнейм при регистрации: <strong class="text-cyan-200">${escName}</strong></p>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+            <div class="rounded-xl bg-space-900/80 border border-indigo-400/20 p-2.5">
+              <div class="text-[10px] text-slate-400">Уровень</div>
+              <div class="text-base font-extrabold text-white">${levelVal}</div>
+            </div>
+            <div class="rounded-xl bg-space-900/80 border border-indigo-400/20 p-2.5">
+              <div class="text-[10px] text-slate-400">Планет</div>
+              <div class="text-base font-extrabold text-cyan-300">${planetsVal}</div>
+            </div>
+            <div class="rounded-xl bg-space-900/80 border border-indigo-400/20 p-2.5">
+              <div class="text-[10px] text-slate-400">Флот</div>
+              <div class="text-base font-extrabold text-amber-300">${typeof fleetVal === 'number' ? fmtNum(fleetVal) : fleetVal}</div>
+            </div>
+            <div class="rounded-xl bg-space-900/80 border border-indigo-400/20 p-2.5">
+              <div class="text-[10px] text-slate-400">Рейтинг</div>
+              <div class="text-base font-extrabold text-emerald-300">${ratingVal}</div>
+            </div>
+          </div>
+
+          <div class="text-xs text-slate-300 flex flex-wrap items-center justify-between gap-2 bg-space-900/60 rounded-xl px-3 py-2 border border-indigo-400/15">
+            <span>Дата создания: <strong class="text-cyan-200">${createdStr}</strong></span>
+            <span>Побед: <strong class="text-white">${winsVal}</strong></span>
+            <span>${localCap ? `Столица: <strong class="text-amber-300">${escHtmlSafe(localCap.name)}</strong>` : 'Онлайн-профиль'}</span>
+          </div>
+
+          <div class="flex flex-wrap gap-2">
+            ${isMe ? `
+              <button id="mp-go-my-home" type="button" class="flex-1 py-2.5 rounded-xl text-xs font-bold bg-gradient-to-r from-cyan-500 to-blue-600 text-white hover:brightness-110">
+                Открыть мою главную
+              </button>
+              <button id="mp-go-my-profile" type="button" class="px-4 py-2.5 rounded-xl text-xs font-bold bg-slate-800 border border-indigo-400/30 text-slate-200 hover:text-white">
+                Профиль
+              </button>
+            ` : `
+              ${localCap ? `
+                <button id="mp-go-player-cap" type="button" class="flex-1 py-2.5 rounded-xl text-xs font-bold bg-gradient-to-r from-emerald-500 to-teal-600 text-white hover:brightness-110">
+                  Показать столицу на карте
+                </button>
+              ` : `
+                <div class="flex-1 py-2.5 px-3 rounded-xl text-[11px] bg-slate-900/90 border border-slate-700/60 text-slate-300 text-center">
+                  Данные профиля загружены с онлайн-сервера
+                </div>
+              `}
+            `}
+            <button type="button" data-close-modal class="px-4 py-2.5 rounded-xl text-xs bg-slate-800 text-slate-300 hover:text-white">Закрыть</button>
+          </div>
+        </div>
+      `);
+      refreshIcons();
+      document.querySelectorAll('[data-close-modal]').forEach(b => b.addEventListener('click', closeModal));
+      const goHome = document.getElementById('mp-go-my-home');
+      if (goHome) goHome.addEventListener('click', () => {
+        closeModal();
+        currentTab = 'home';
+        renderNav();
+        renderView();
+      });
+      const goProf = document.getElementById('mp-go-my-profile');
+      if (goProf) goProf.addEventListener('click', () => {
+        closeModal();
+        currentTab = 'profile';
+        renderNav();
+        renderView();
+      });
+      const goCap = document.getElementById('mp-go-player-cap');
+      if (goCap && localCap) goCap.addEventListener('click', () => {
+        closeModal();
+        focusPlanetInGalaxy(localCap.id);
+      });
+    };
   </script>
 
 <script src="/socket.io/socket.io.js"></script>
@@ -4852,7 +5199,23 @@
     const socket = io();
     let onlinePlayers = [];
     let onlineChat = [];
+    let myOnlineId = null;
     let open = false;
+
+    const esc = (s) => String(s == null ? '' : s)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+
+    const getNick = () => {
+      if (typeof state !== 'undefined') {
+        if (state.account && state.account.login) return state.account.login;
+        if (state.playerName) return state.playerName;
+      }
+      return localStorage.getItem('ig_mp_name') || 'Император';
+    };
 
     const btn = document.createElement('button');
     btn.type = 'button';
@@ -4861,23 +5224,39 @@
     document.body.appendChild(btn);
 
     const panel = document.createElement('div');
-    panel.className = 'hidden fixed bottom-32 lg:bottom-16 right-4 z-50 w-72 max-w-[92vw] rounded-2xl bg-slate-950/95 border border-emerald-400/40 shadow-2xl backdrop-blur-md p-3 text-xs text-slate-200 space-y-2.5';
-    panel.innerHTML = `
-      <div class="flex items-center justify-between border-b border-slate-700/70 pb-1.5">
-        <span class="font-bold text-emerald-300">● Общий сервер (Игроки)</span>
-        <button id="mp-close" type="button" class="text-slate-400 hover:text-white px-1">✕</button>
-      </div>
-      <div id="mp-players" class="space-y-1 max-h-28 overflow-y-auto text-[11px]"></div>
-      <div class="border-t border-slate-700/70 pt-1.5">
-        <div class="font-semibold text-cyan-300 mb-1">Чат с друзьями</div>
-        <div id="mp-chat" class="space-y-1 max-h-28 overflow-y-auto text-[11px] mb-1.5"></div>
-        <div class="flex gap-1">
-          <input id="mp-chat-in" type="text" placeholder="Сообщение..." class="flex-1 rounded-lg bg-slate-900 border border-slate-700 px-2 py-1 text-[11px] text-white" />
-          <button id="mp-chat-send" type="button" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold">OK</button>
-        </div>
-      </div>
-    `;
+    panel.className = 'hidden fixed bottom-32 lg:bottom-16 right-4 z-50 w-72 sm:w-80 max-w-[92vw] rounded-2xl bg-slate-950/95 border border-emerald-400/40 shadow-2xl backdrop-blur-md p-3 text-xs text-slate-200 space-y-2.5';
+    panel.innerHTML =
+      '<div class="flex items-center justify-between border-b border-slate-700/70 pb-1.5">' +
+        '<span class="font-bold text-emerald-300">● Общий сервер (Игроки)</span>' +
+        '<button id="mp-close" type="button" class="text-slate-400 hover:text-white px-1">✕</button>' +
+      '</div>' +
+      '<div class="text-[10px] text-slate-400">Нажмите на игрока или ник в чате, чтобы открыть его главную страницу.</div>' +
+      '<div id="mp-players" class="space-y-1 max-h-28 overflow-y-auto text-[11px]"></div>' +
+      '<div class="border-t border-slate-700/70 pt-1.5">' +
+        '<div class="font-semibold text-cyan-300 mb-1">Чат с друзьями</div>' +
+        '<div id="mp-chat" class="space-y-1 max-h-32 overflow-y-auto text-[11px] mb-1.5"></div>' +
+        '<div class="flex gap-1">' +
+          '<input id="mp-chat-in" type="text" placeholder="Сообщение..." class="flex-1 rounded-lg bg-slate-900 border border-slate-700 px-2 py-1 text-[11px] text-white" />' +
+          '<button id="mp-chat-send" type="button" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold">OK</button>' +
+        '</div>' +
+      '</div>';
     document.body.appendChild(panel);
+
+    const openPlayerByRef = (pid, name) => {
+      const found = onlinePlayers.find(p => (pid && p.id === pid) || (name && p.name === name));
+      const isMe = (found && myOnlineId && found.id === myOnlineId)
+        || (String(name || '').trim().toLowerCase() === String(getNick() || '').trim().toLowerCase());
+      const payload = found ? { ...found, isMe } : { id: pid || '', name: name || 'Император', isMe };
+      if (typeof window.igOpenOnlinePlayer === 'function') {
+        window.igOpenOnlinePlayer(payload);
+      }
+    };
+
+    panel.addEventListener('click', (e) => {
+      const el = e.target.closest('[data-mp-open]');
+      if (!el) return;
+      openPlayerByRef(el.getAttribute('data-mp-id') || '', el.getAttribute('data-mp-name') || '');
+    });
 
     btn.onclick = () => { open = !open; panel.classList.toggle('hidden', !open); };
     panel.querySelector('#mp-close').onclick = () => { open = false; panel.classList.add('hidden'); };
@@ -4892,38 +5271,54 @@
     panel.querySelector('#mp-chat-send').onclick = sendChat;
     panel.querySelector('#mp-chat-in').onkeydown = (e) => { if (e.key === 'Enter') sendChat(); };
 
+    window.igSyncOnlineName = (newName) => {
+      const clean = String(newName || '').trim();
+      if (!clean) return;
+      localStorage.setItem('ig_mp_name', clean);
+      socket.emit('join', { name: clean, token: localStorage.getItem('ig_mp_token') });
+    };
+
     const savedToken = localStorage.getItem('ig_mp_token');
-    const getNick = () => (typeof state !== 'undefined' && state.playerName) ? state.playerName : (localStorage.getItem('ig_mp_name') || 'Император');
     socket.on('connect', () => {
-      socket.emit('join', { name: getNick(), token: savedToken });
+      const myCreated = (typeof state !== 'undefined' && ((state.account && state.account.registeredAt) || state.createdAt)) || null;
+      socket.emit('join', { name: getNick(), token: savedToken, createdAt: myCreated });
     });
     socket.on('joined', ({ token, name }) => {
+      myOnlineId = token;
       localStorage.setItem('ig_mp_token', token);
       localStorage.setItem('ig_mp_name', name);
     });
     socket.on('state', (st) => {
       onlinePlayers = st.leaderboard || [];
       onlineChat = st.chat || [];
+      if (st.me && st.me.id) myOnlineId = st.me.id;
       const cnt = document.getElementById('mp-cnt');
       if (cnt) cnt.textContent = String(Math.max(1, onlinePlayers.length));
+
       const pEl = panel.querySelector('#mp-players');
       if (pEl) {
         pEl.innerHTML = onlinePlayers.map((r, i) =>
-          `<div class="flex justify-between"><span>${i + 1}. <strong class="text-white">${r.name}</strong> (Ур. ${r.level})</span><span class="text-cyan-300">${r.planets} пл.</span></div>`
+          '<button type="button" data-mp-open="1" data-mp-id="' + esc(r.id || '') + '" data-mp-name="' + esc(r.name) + '" ' +
+          'class="w-full flex justify-between items-center rounded-lg px-2 py-1 hover:bg-emerald-500/15 transition text-left cursor-pointer">' +
+            '<span class="truncate">' + (i + 1) + '. <strong class="text-white hover:text-cyan-300 underline decoration-dotted underline-offset-2">' + esc(r.name) + '</strong> (Ур. ' + (r.level || 1) + ')</span>' +
+            '<span class="text-cyan-300 shrink-0 ml-2">' + (r.planets || 0) + ' пл.</span>' +
+          '</button>'
         ).join('') || '<div class="text-slate-500">Вы первый на сервере</div>';
       }
+
       const cEl = panel.querySelector('#mp-chat');
       if (cEl) {
         cEl.innerHTML = onlineChat.slice(0, 20).map(c =>
-          `<div><strong class="text-emerald-300">${c.name}:</strong> ${c.text}</div>`
+          '<div class="leading-snug">' +
+            '<button type="button" data-mp-open="1" data-mp-id="' + esc(c.playerId || '') + '" data-mp-name="' + esc(c.name) + '" ' +
+            'class="font-bold text-emerald-300 hover:text-cyan-300 underline decoration-dotted underline-offset-2 cursor-pointer mr-1">' + esc(c.name) + ':</button>' +
+            '<span>' + esc(c.text) + '</span>' +
+          '</div>'
         ).join('') || '<div class="text-slate-500">Напишите друзьям!</div>';
       }
     });
-  } catch (e) {
-    console.warn('Online bridge skipped:', e);
-  }
+  } catch (e) {}
 })();
 </script>
-
 </body>
 </html>
