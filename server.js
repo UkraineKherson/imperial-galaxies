@@ -291,22 +291,28 @@ app.post('/api/register', async (req, res) => {
   pushLog(`📝 Регистрация: ${cleanLogin} (${cleanEmail})`, 'info');
   // Optional Gmail SMTP notification via Render Environment Variables:
   // SMTP_USER, SMTP_PASS (Gmail App Password), NOTIFY_EMAIL
+  console.log('[/api/register]', cleanLogin, cleanEmail, 'env:', {
+    user: !!process.env.SMTP_USER, pass: !!process.env.SMTP_PASS, to: !!process.env.NOTIFY_EMAIL
+  });
   if (process.env.SMTP_USER && process.env.SMTP_PASS && process.env.NOTIFY_EMAIL) {
     try {
       const nodemailer = require('nodemailer');
       const transporter = nodemailer.createTransport({
         service: 'gmail',
-        auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS }
+        auth: { user: process.env.SMTP_USER.trim(), pass: process.env.SMTP_PASS.replace(/\s+/g, '') }
       });
-      await transporter.sendMail({
-        from: process.env.SMTP_USER,
-        to: process.env.NOTIFY_EMAIL,
+      const info = await transporter.sendMail({
+        from: process.env.SMTP_USER.trim(),
+        to: process.env.NOTIFY_EMAIL.trim(),
         subject: `Император Галактик — новый игрок: ${cleanLogin}`,
         text: `Зарегистрировался новый игрок:\nЛогин: ${cleanLogin}\nEmail: ${cleanEmail}\nДата: ${new Date(registeredAt || Date.now()).toLocaleString('ru-RU')}`
       });
+      console.log('Gmail notify SENT:', info.messageId);
     } catch (err) {
-      console.warn('Gmail notify failed:', err.message);
+      console.error('Gmail notify failed:', err.message);
     }
+  } else {
+    console.warn('Gmail notify skipped: SMTP env vars missing on this service');
   }
   res.json({ ok: true });
 });
