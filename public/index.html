@@ -561,23 +561,35 @@
     // 2.5. 3D GALAXY GENERATOR (Single Island Galaxy: 120 Planets / Strongholds)
     // =========================================================================
     const GALAXY_ISLAND_COUNT = 120; // Planets in Galaxy #1 (and ~100 in each neighbor galaxy)
-    const GALAXY_COUNT = 10;
+    const GALAXY_COUNT = 20;
     const GALAXY_NAMES = [
       'Остров Ориона', 'Архипелаг Лиры', 'Предел Веги', 'Пояс Феникса', 'Сектор Драко',
-      'Туманность Крио', 'Бастион Кроноса', 'Рубеж Альта', 'Звезда Нова', 'Кольцо Солис'
+      'Туманность Крио', 'Бастион Кроноса', 'Рубеж Альта', 'Звезда Нова', 'Кольцо Солис',
+      'Край Эфира', 'Врата Зета', 'Облако Мира', 'Купол Тарс', 'Корона Игнис',
+      'Раскол Корв', 'Сфера Фотон', 'Хребет Сена', 'Глубина Небула', 'Пульсар Ария'
     ];
-    const GALAXY_OFFSETS = {
-      1:  { x: 0,    y: 0,   z: 0    },
-      2:  { x: 185,  y: 8,   z: 0    },
-      3:  { x: 138,  y: -10, z: 148  },
-      4:  { x: -18,  y: 12,  z: 196  },
-      5:  { x: -165, y: -8,  z: 122  },
-      6:  { x: -195, y: 10,  z: -35  },
-      7:  { x: -128, y: -12, z: -158 },
-      8:  { x: 28,   y: 8,   z: -192 },
-      9:  { x: 162,  y: -6,  z: -135 },
-      10: { x: 295,  y: 14,  z: 95   }
-    };
+    const GALAXY_OFFSETS = (() => {
+      const offs = { 1: { x: 0, y: 0, z: 0 } };
+      // Ring 1: galaxies 2..7 around center (radius 410 for 2x-sized islands)
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        offs[2 + i] = {
+          x: Math.round(Math.cos(a) * 410),
+          y: Math.round(Math.sin(i * 1.9) * 18),
+          z: Math.round(Math.sin(a) * 410)
+        };
+      }
+      // Ring 2: galaxies 8..20 around Ring 1 (radius 810, non-overlapping)
+      for (let i = 0; i < 13; i++) {
+        const a = (i / 13) * Math.PI * 2 + 0.24;
+        offs[8 + i] = {
+          x: Math.round(Math.cos(a) * 810),
+          y: Math.round(Math.cos(i * 1.7) * 26),
+          z: Math.round(Math.sin(a) * 810)
+        };
+      }
+      return offs;
+    })();
     function getGalaxyOffset(gid) {
       return GALAXY_OFFSETS[gid] || { x: 0, y: 0, z: 0 };
     }
@@ -627,22 +639,22 @@
 
         let minR, maxR, maxY, level, isEmpty;
         if (i < 22) {
-          minR = hasTerra ? 11 : 4; maxR = 26; maxY = 3.5;
+          minR = hasTerra ? 22 : 8; maxR = 52; maxY = 7;
           level = 1;
           isEmpty = true;
         } else if (i < Math.floor(toGen * 0.62)) {
-          minR = 25; maxR = 50; maxY = 5.5;
+          minR = 50; maxR = 100; maxY = 11;
           const roll = Math.random();
           level = roll < 0.45 ? 1 : (roll < 0.80 ? 2 : 3);
           isEmpty = true;
         } else {
-          minR = 48; maxR = 76; maxY = 7.5;
+          minR = 96; maxR = 152; maxY = 15;
           const roll = Math.random();
           level = roll < 0.25 ? 2 : (roll < 0.55 ? 3 : (roll < 0.80 ? 4 : (roll < 0.94 ? 5 : 6)));
           isEmpty = true;
         }
 
-        const pos = randomPointInIsland(placed, minR, maxR, maxY, 6.2);
+        const pos = randomPointInIsland(placed, minR, maxR, maxY, 12.4);
         placed.push(pos);
 
         const prefix = SECTOR_PREFIXES[i % SECTOR_PREFIXES.length];
@@ -667,8 +679,8 @@
           ownerName: 'Нейтральная',
           level: isCapital ? Math.max(2, level) : level,
           fleet: Math.max(3, baseFleet),
-          x: Math.max(4, Math.min(96, Math.round(50 + pos.x3 * 0.55))),
-          y: Math.max(4, Math.min(96, Math.round(50 + pos.z3 * 0.55))),
+          x: Math.max(4, Math.min(96, Math.round(50 + pos.x3 * 0.275))),
+          y: Math.max(4, Math.min(96, Math.round(50 + pos.z3 * 0.275))),
           x3: pos.x3,
           y3: pos.y3,
           z3: pos.z3,
@@ -3772,7 +3784,7 @@
                     <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 mt-0.5 text-[11px]">
                       <span class="text-slate-400">${sel.system} • Ур. ${sel.level}</span>
                       <span class="text-slate-200">Флот: <strong class="${selStyle.text}">${isTargetScouted(sel) ? fmtNum(sel.fleet) : '???'}</strong></span>
-                      ${sel.isBlackHole ? `<span class="text-purple-300 font-bold">🕳️ Чёрная дыра Ур.${sel.level} • Защита: ${fmtNum(getBlackHoleDefense(sel.level))}</span>` : ''}${sel.isBonus ? `<span class="text-sky-300 font-bold">★ Бонус: +${sel.bonusValue}% ${BONUS_STAT_LABELS[sel.bonusStat] || sel.bonusStat} (${fmtDuration(Math.max(0, ((sel.bonusExpiresAt || 0) - Date.now()) / 1000))})</span>` : ''}${!sel.isMine ? `<span class="text-amber-300">+${fmtNum(sel.rewardScrap)} обл.${sel.owner === 'pirate' ? ' • 💎 до 50 • 🎁 арт.' : ''}</span>` : ''}
+                      ${sel.isBlackHole ? `<span class="text-purple-300 font-bold">🕳️ Чёрная дыра Ур.${sel.level} • Защита: ${fmtNum(sel.fleet || getBlackHoleDefense(sel.level))}</span>` : ''}${sel.isBonus ? `<span class="text-sky-300 font-bold">★ Бонус: +${sel.bonusValue}% ${BONUS_STAT_LABELS[sel.bonusStat] || sel.bonusStat} (${fmtDuration(Math.max(0, ((sel.bonusExpiresAt || 0) - Date.now()) / 1000))})</span>` : ''}${!sel.isMine ? `<span class="text-amber-300">+${fmtNum(sel.rewardScrap)} обл.${sel.owner === 'pirate' ? ' • 💎 до 50 • 🎁 арт.' : ''}</span>` : ''}
                     </div>
                   </div>
                 </div>
@@ -3864,7 +3876,7 @@
       host.appendChild(renderer.domElement);
 
       const scene = new THREE.Scene();
-      const camera = new THREE.PerspectiveCamera(48, width / height, 1, 1600);
+      const camera = new THREE.PerspectiveCamera(48, width / height, 1, 6500);
 
       // Persistent free-pan + orbit camera (stays exactly where you fly, even after captures!)
       const orbit = savedGalaxyOrbit;
@@ -3910,7 +3922,7 @@
       labelsEl.innerHTML = '';
       for (let g = 1; g <= GALAXY_COUNT; g++) {
         const off = getGalaxyOffset(g);
-        const ringGeo = new THREE.RingGeometry(74, 76.2, 64);
+        const ringGeo = new THREE.RingGeometry(148, 152.4, 64);
         const ringMat = new THREE.MeshBasicMaterial({
           color: g === 1 ? 0x34d399 : 0x6366f1,
           side: THREE.DoubleSide,
@@ -3975,7 +3987,7 @@
         list.forEach((n, idx) => {
           const wp = getWorldPos(n);
           const isTerra = n.id === 'terra-1';
-          const baseRad = isTerra ? 3.8 : (n.isMine ? 2.1 + n.level * 0.25 : (1.15 + n.level * 0.25));
+          const baseRad = isTerra ? 3.8 : (n.isMine ? (n.isCapital ? 3.1 : 1.0 + n.level * 0.14) : (1.15 + n.level * 0.22));
           const radius = (n.isBonus || n.isBlackHole) ? baseRad * 2.0 : baseRad;
           dummy.position.set(wp.x, wp.y, wp.z);
           dummy.rotation.set(0, idx * 0.7, 0);
@@ -4009,7 +4021,7 @@
           if (!n.isMine) return;
           const wp = getWorldPos(n);
           const isTerra = n.id === 'terra-1';
-          const baseRad = isTerra ? 3.8 : (2.1 + n.level * 0.25);
+          const baseRad = isTerra ? 3.8 : (n.isCapital ? 3.1 : 1.0 + n.level * 0.14);
           const r = (n.isBonus || n.isBlackHole) ? baseRad * 2.0 : baseRad;
           const bub = new THREE.Mesh(shGeo, shMat);
           bub.position.set(wp.x, wp.y, wp.z);
@@ -4027,7 +4039,7 @@
       allNodes.forEach(n => {
         if (!n.isCapital && n.id !== selectedGalaxyPlanetId) return;
         const wp = getWorldPos(n);
-        const radius = n.id === 'terra-1' ? 3.8 : (n.isMine ? 2.1 + n.level * 0.25 : (1.15 + n.level * 0.25));
+        const radius = n.id === 'terra-1' ? 3.8 : (n.isMine ? (n.isCapital ? 3.1 : 1.0 + n.level * 0.14) : (1.15 + n.level * 0.22));
         const st = getThreatStyle(n);
         const mat = n.id === selectedGalaxyPlanetId
           ? new THREE.MeshBasicMaterial({ color: st.glow, side: THREE.DoubleSide, transparent: true, opacity: 0.95 })
@@ -4159,7 +4171,12 @@
               const node = hits[0].object.userData.nodes[hits[0].instanceId];
               if (node) {
                 const st = getThreatStyle(node);
-                hoverTip.innerHTML = `${node.isCapital ? '👑 ' : ''}${node.name} <span class="text-amber-300">· Ур. ${node.level}</span> <span class="${st.text} font-medium">(${node.isMine ? 'Ваша' : (node.owner === 'neutral' ? 'Нейтральная' : node.ownerName)})</span>`;
+                if (node.isBlackHole) {
+                  const bhDef = node.fleet || getBlackHoleDefense(node.level);
+                  hoverTip.innerHTML = `<div class="text-left leading-snug"><div class="font-bold text-purple-200">${node.name} · <span class="text-amber-300">Защита: ${fmtNum(bhDef)}</span></div><div class="text-[10px] text-slate-200 mt-1 border-t border-purple-400/30 pt-1">Награда каждому участнику:<br>• 💎 200–300 кристаллов<br>• ⚡ 6–10 фрагм. скорости<br>• ☄️ 40% метеорит • ☢️ 30% излучение<br>• 🚀 1% шанс ×2 отправленный флот</div></div>`;
+                } else {
+                  hoverTip.innerHTML = `${node.isCapital ? '👑 ' : ''}${node.name} <span class="text-amber-300">· Ур. ${node.level}</span> <span class="${st.text} font-medium">(${node.isMine ? 'Ваша' : (node.owner === 'neutral' ? 'Нейтральная' : node.ownerName)})</span>`;
+                }
                 hoverTip.style.left = `${e.clientX - rect.left}px`;
                 hoverTip.style.top = `${e.clientY - rect.top - 12}px`;
                 hoverTip.classList.remove('hidden');
@@ -6097,7 +6114,7 @@
 
     function getBlackHoleDefense(level) {
       const l = Math.max(1, Math.min(10, Math.floor(Number(level) || 1)));
-      return 100000 * Math.pow(100, l - 1);
+      return Math.max(1000, Math.round((100000 * Math.pow(100, l - 1)) / 3));
     }
 
     function ensureRadiationState() {
@@ -6134,33 +6151,60 @@
 
     function ensureBlackHoles() {
       if (!state || !Array.isArray(state.galaxyTargets)) return;
-      const existing = state.galaxyTargets.filter(t => t.isBlackHole);
-      if (existing.length >= 10) return;
-      const existingLvls = new Set(existing.map(t => t.level));
-      for (let lvl = 1; lvl <= 10; lvl++) {
-        if (existingLvls.has(lvl)) continue;
-        const g = ((lvl - 1) % (typeof GALAXY_COUNT !== 'undefined' ? GALAXY_COUNT : 10)) + 1;
-        const angle = Math.random() * Math.PI * 2;
-        const dist = 42 + Math.random() * 48;
-        state.galaxyTargets.push({
-          id: `bh_lvl_${lvl}`,
-          name: `🕳️ Чёрная дыра Ур.${lvl}`,
-          system: `Галактика ${g}`,
-          galaxyId: g,
-          level: lvl,
-          fleet: getBlackHoleDefense(lvl),
-          owner: 'blackhole',
-          ownerName: 'Чёрная дыра',
-          isCapital: false,
-          isBlackHole: true,
-          rewardScrap: 0,
-          angle, dist,
-          x: +(Math.cos(angle) * dist).toFixed(1),
-          y: 0,
-          z: +(Math.sin(angle) * dist).toFixed(1)
+      const gCount = typeof GALAXY_COUNT !== 'undefined' ? GALAXY_COUNT : 20;
+      let changed = false;
+      for (let g = 1; g <= gCount; g++) {
+        const gBhs = state.galaxyTargets.filter(t => t.isBlackHole && (t.galaxyId || 1) === g);
+        // Ensure coordinates exist in 3D (x3/y3/z3) for legacy black holes
+        gBhs.forEach(bh => {
+          if (bh.x3 === undefined || bh.z3 === undefined) {
+            const ang = bh.angle !== undefined ? bh.angle : Math.random() * Math.PI * 2;
+            const d = 65 + Math.random() * 82;
+            bh.x3 = +(Math.cos(ang) * d * 1.12).toFixed(2);
+            bh.z3 = +(Math.sin(ang) * d * 0.92).toFixed(2);
+            bh.y3 = +((Math.random() - 0.5) * 14).toFixed(2);
+            changed = true;
+          }
+          if (!bh.defenseMult) {
+            bh.defenseMult = +(0.65 + Math.random() * 0.80).toFixed(2);
+            bh.fleet = Math.max(1000, Math.round(getBlackHoleDefense(bh.level) * bh.defenseMult));
+            changed = true;
+          }
         });
+        if (gBhs.length >= 2) continue;
+        const targetCount = 2 + (Math.random() < 0.5 ? 1 : 0); // 2 or 3 per galaxy
+        const gName = (typeof GALAXY_NAMES !== 'undefined' && GALAXY_NAMES[g - 1]) ? GALAXY_NAMES[g - 1] : `Сектор ${g}`;
+        for (let k = gBhs.length; k < targetCount; k++) {
+          const lvl = 1 + Math.floor(Math.random() * 10);
+          const randMult = +(0.65 + Math.random() * 0.80).toFixed(2);
+          const defense = Math.max(1000, Math.round(getBlackHoleDefense(lvl) * randMult));
+          const angle = Math.random() * Math.PI * 2;
+          const dist = 62 + Math.random() * 84;
+          const x3 = +(Math.cos(angle) * dist * 1.12).toFixed(2);
+          const z3 = +(Math.sin(angle) * dist * 0.92).toFixed(2);
+          const y3 = +((Math.random() - 0.5) * 14).toFixed(2);
+          state.galaxyTargets.push({
+            id: `bh_g${g}_${k + 1}_${Math.floor(Math.random() * 9000 + 1000)}`,
+            name: `🕳️ Чёрная дыра Ур.${lvl}`,
+            system: `Галактика №${g} • ${gName}`,
+            galaxyId: g,
+            level: lvl,
+            fleet: defense,
+            defenseMult: randMult,
+            owner: 'blackhole',
+            ownerName: 'Чёрная дыра',
+            isCapital: false,
+            isBlackHole: true,
+            rewardScrap: 0,
+            angle, dist,
+            x: Math.max(4, Math.min(96, Math.round(50 + x3 * 0.275))),
+            y: Math.max(4, Math.min(96, Math.round(50 + z3 * 0.275))),
+            x3, y3, z3
+          });
+          changed = true;
+        }
       }
-      saveState();
+      if (changed) saveState();
     }
 
     function startBlackHoleRally(level, minutes, shipCount) {
