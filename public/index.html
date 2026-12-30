@@ -297,6 +297,7 @@
         playerName: 'Император',
         createdAt: Date.now(),
         shards: 0,
+        speedFragments: 0,
         scrap: 120,
         crystals: 200, // Demo balance for testing expeditions
         initialFleet: 25,
@@ -490,6 +491,7 @@
         { id: 'inventory',   label: 'Инвентарь',  icon: 'backpack',   mobilePrimary: false },
         { id: 'talents',     label: 'Таланты',    icon: 'sparkles',   mobilePrimary: false },
         { id: 'profile',     label: 'Профиль',    icon: 'user',       mobilePrimary: false },
+        { id: 'clans',       label: 'Кланы',      icon: 'shield',     mobilePrimary: false },
         { id: 'leaderboard', label: 'Рейтинг',    icon: 'trophy',     mobilePrimary: false },
         { id: 'shop',        label: 'Магазин',    icon: 'gem',        mobilePrimary: false }
       ]
@@ -1393,6 +1395,45 @@
     const RARITY_SET_BONUS = { common: 0, rare: 30, legendary: 75 };
     const RARITY_SALVAGE_SHARDS = { common: 2, rare: 10, legendary: 25 };
     const RARITY_UPGRADE_BASE_COST = { common: 200, rare: 500, legendary: 1000 };
+    function getSpeedFragments() {
+      return Math.max(0, Math.floor(Number(state.speedFragments) || 0));
+    }
+    function speedUpFlight(flightUid) {
+      const fl = state.flights.find(f => f.uid === flightUid);
+      if (!fl) return;
+      if (fl.type !== 'transfer' && fl.type !== 'defend') {
+        showToast('Недоступно', 'Ускорять можно только переброску в свои замки или подкрепление соклановцу.', 'red');
+        return;
+      }
+      if (getSpeedFragments() < 1) {
+        showToast('Нет фрагментов', 'Получите фрагменты ускорения за уровень или победу над пиратами (2–5 шт.).', 'red');
+        return;
+      }
+      const now = Date.now();
+      const rem = Math.max(0, fl.arrivesAt - now);
+      if (rem <= 1500) return;
+      state.speedFragments = getSpeedFragments() - 1;
+      const newRem = Math.max(1000, Math.round(rem * 0.34)); // -66% travel time
+      fl.arrivesAt = now + newRem;
+      SoundFX.click();
+      showToast('Флот ускорен −66%!', `Осталось ${fmtDuration(newRem / 1000)}. Остаток фрагментов: ${state.speedFragments}.`, 'cyan');
+      saveState();
+      renderView({ force: true });
+    }
+    function getPlanetOwnerDefenseMult(target) {
+      if (!target) return 1;
+      if (state.planets.some(p => p.id === target.id)) {
+        return 1 + (getBonuses().defense || 0) / 100;
+      }
+      if (target.owner === 'bot' && target.ownerId) {
+        const b = state.bots.find(x => x.id === target.ownerId);
+        if (b) {
+          const bLvl = getBotPlayerLevel(b);
+          return 1 + Math.max(0, bLvl - 1) * 0.02 + (Number(b.defenseBonusPct) || 0) / 100;
+        }
+      }
+      return 1;
+    }
     function getShards() {
       return Math.max(0, Math.floor(Number(state.shards) || 0));
     }
@@ -1510,15 +1551,35 @@
       });
       return res;
     }
+    function getActiveBonusPlanetBuffs() {
+      const res = { attack: 0, defense: 0, production: 0, speed: 0, lootAttack: 0, lootDefense: 0, list: [] };
+      const now = Date.now();
+      const myClanId = state.clan ? state.clan.id : null;
+      const all = [...(state.planets || []), ...(state.galaxyTargets || [])];
+      all.forEach(p => {
+        if (!p || !p.isBonus || !p.bonusStat) return;
+        if (p.bonusExpiresAt && now >= p.bonusExpiresAt) return;
+        const ownedByMe = state.planets.some(mp => mp.id === p.id);
+        const ownedByClan = Boolean(myClanId && p.bonusClanId === myClanId);
+        if (ownedByMe || ownedByClan) {
+          res[p.bonusStat] = (res[p.bonusStat] || 0) + (Number(p.bonusValue) || 0);
+          res.list.push(p);
+        }
+      });
+      return res;
+    }
+
     function getBonuses() {
       const tb = getTalentBonuses();
-      const atk = getEquippedBonus('attack') + tb.attack;
-      const def = getEquippedBonus('defense') + tb.defense;
-      const prod = getEquippedBonus('production') + tb.production;
-      const spd = getEquippedBonus('speed') + tb.speed;
-      const lootDefense = tb.lootDefense || 0;
-      const lootAttack = tb.lootAttack || 0;
-      return { attack: atk, defense: def, production: prod, speed: spd, lootDefense, lootAttack, talents: tb };
+      const bp = getActiveBonusPlanetBuffs();
+      const rad = typeof getActiveRadiationBuffs === 'function' ? getActiveRadiationBuffs() : { attack: 0, defense: 0, production: 0, speed: 0 };
+      const atk = getEquippedBonus('attack') + tb.attack + bp.attack + rad.attack;
+      const def = getEquippedBonus('defense') + tb.defense + bp.defense + rad.defense;
+      const prod = getEquippedBonus('production') + tb.production + bp.production + rad.production;
+      const spd = getEquippedBonus('speed') + tb.speed + bp.speed + rad.speed;
+      const lootDefense = (tb.lootDefense || 0) + bp.lootDefense;
+      const lootAttack = (tb.lootAttack || 0) + bp.lootAttack;
+      return { attack: atk, defense: def, production: prod, speed: spd, lootDefense, lootAttack, talents: tb, bonusPlanets: bp };
     }
     function rollItemOfRarity(rarityId, sourceLabel = 'Артефакт') {
       const rarity = GAME_CONFIG.rarities[rarityId] || GAME_CONFIG.rarities.common;
@@ -1610,6 +1671,14 @@
         totalFleetBonus += fleetBonus;
         if (capital) capital.fleet = (Number(capital.fleet) || 0) + fleetBonus;
 
+        state.speedFragments = getSpeedFragments() + 1;
+        const cryRegular = 10;
+        const cryMilestone = (state.emperorLevel % 10 === 0) ? 200 : 0;
+        state.crystals = (Number(state.crystals) || 0) + cryRegular + cryMilestone;
+        if (typeof totalCrystalBonus === 'undefined') {
+          window._lastCryBonus = (window._lastCryBonus || 0) + cryRegular + cryMilestone;
+        }
+
         if (state.emperorLevel % 10 === 0) {
           openLevelArtifact(state.emperorLevel);
           artifactsOpened += 1;
@@ -1617,7 +1686,7 @@
       }
 
       if (levelsGained > 0) {
-        logEvent('upgrade', `НОВЫЙ УРОВЕНЬ ИМПЕРАТОРА: Ур. ${state.emperorLevel}! Награды: +${levelsGained} очко таланта, +${fmtNum(totalFleetBonus)} флота на ${capital ? capital.name : 'столицу'}${artifactsOpened ? `, артефактов: ${artifactsOpened}` : ''}.`);
+        logEvent('upgrade', `НОВЫЙ УРОВЕНЬ ИМПЕРАТОРА: Ур. ${state.emperorLevel}! Награды: +${levelsGained} очко таланта, +${window._lastCryBonus || (levelsGained * 10)} крист., +${fmtNum(totalFleetBonus)} флота на ${capital ? capital.name : 'столицу'}${artifactsOpened ? `, артефактов: ${artifactsOpened}` : ''}.`);
         SoundFX.loot();
         showToast(
           `Новый уровень: ${state.emperorLevel}!`,
@@ -1649,13 +1718,25 @@
       updateHeader();
       renderView();
     }
+    function getTalentResetCost() {
+      const cnt = Math.max(0, Math.floor(Number(state.talentResetCount) || 0));
+      return cnt * 25; // 1st reset = 0 (free), then 25, 50, 75, ...
+    }
     function resetTalents() {
       const spent = GAME_CONFIG.talents.reduce((s, t) => s + (Number(state.talents?.[t.id]) || 0) * (t.cost || 1), 0);
       if (spent <= 0) return;
+      const cost = getTalentResetCost();
+      if (cost > 0 && (Number(state.crystals) || 0) < cost) {
+        showToast('Недостаточно кристаллов', `Сброс талантов стоит ${cost} кристаллов (у вас ${fmtNum(state.crystals)}).`, 'red');
+        return;
+      }
+      if (cost > 0) state.crystals -= cost;
+      state.talentResetCount = (Number(state.talentResetCount) || 0) + 1;
       state.talentPoints += spent;
       state.talents = { attack: 0, defense: 0, production: 0, speed: 0, lootDefense: 0, lootAttack: 0, recallFleet: 0 };
       SoundFX.click();
-      showToast('Таланты сброшены', `Возвращено очков талантов: ${spent}.`, 'cyan');
+      const nextCost = getTalentResetCost();
+      showToast('Таланты сброшены', `Возвращено очков: ${spent}.${cost > 0 ? ` Списано ${cost} крист.` : ' Первый сброс был бесплатным!'} Следующий сброс: ${nextCost} крист.`, 'cyan');
       saveState();
       renderNav();
       updateHeader();
@@ -1938,6 +2019,10 @@
           } else if (fl.type === 'scout' || fl.type === 'bot_scout') {
             resolveScout(fl);
           } else if (fl.type === 'bot_attack') {
+          if (typeof isPlayerShielded === 'function' && isPlayerShielded()) {
+            showThrottledToast('shield_block', '🛡 Щит отразил атаку!', `Вражеский флот (${fmtNum(fl.ships)} кор.) отбит щитом.`, 'cyan', 20000);
+            return;
+          }
             resolveBotBattle(fl);
           } else if (fl.type === 'return') {
             const home = state.planets.find(p => p.id === fl.originPlanetId) || state.planets[0];
@@ -1964,7 +2049,8 @@
       const planetDefMult = 1 + (target.level - 1) * GAME_CONFIG.planetDefenseBonusPerLevel;
 
       const atkPower = fl.ships * atkMult;
-      const defPower = target.fleet * planetDefMult;
+      const ownerDefMult = getPlanetOwnerDefenseMult(target);
+      const defPower = target.fleet * planetDefMult * ownerDefMult;
 
       if (atkPower > defPower) {
         // Player Victory!
@@ -1991,8 +2077,10 @@
         if (wasPirate) {
           pirateCrystals = Math.min(50, Math.max(8, Math.round(8 + (target.level || 1) * 5 + Math.random() * 8)));
           state.crystals = (Number(state.crystals) || 0) + pirateCrystals;
+          const pirateFrags = 2 + Math.floor(Math.random() * 4);
+          state.speedFragments = getSpeedFragments() + pirateFrags;
           openLevelArtifact(target.level || 1);
-          logEvent('loot', `☠️ ПИРАТЫ РАЗГРОМЛЕНЫ (${target.name}, ур. ${target.level})! Добыто: +${pirateCrystals} кристаллов и артефакт.`);
+          logEvent('loot', `☠️ ПИРАТЫ РАЗГРОМЛЕНЫ (${target.name}, ур. ${target.level})! Добыто: +${pirateCrystals} кристаллов, +${pirateFrags} фрагм. ускорения и артефакт.`);
           setTimeout(() => spawnPirates(20), 0);
         }
 
@@ -2842,6 +2930,7 @@
         case 'inventory':   main.innerHTML = viewInventory(); bindInventory(); break;
         case 'talents':     main.innerHTML = viewTalents(); bindTalents(); break;
         case 'profile':     main.innerHTML = viewProfile(); bindProfile(); break;
+        case 'clans':       main.innerHTML = viewClans(); bindClans(); break;
         case 'leaderboard': main.innerHTML = viewLeaderboard(); bindLeaderboard(); break;
         case 'shop':        main.innerHTML = viewShop(); bindShop(); break;
         default:            main.innerHTML = viewHome(); bindHome();
@@ -3208,6 +3297,9 @@
               <p class="text-xs text-slate-400 mt-0.5">Управление кораблями, боевыми операциями и обороной планет.</p>
             </div>
             <div class="flex items-center gap-3">
+              <div class="px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-400/40 text-xs font-bold text-amber-200 flex items-center gap-1.5">
+                <i data-lucide="zap" class="w-3.5 h-3.5 text-amber-300"></i> Ускорения: <span class="text-white tabular-nums">${fmtNum(getSpeedFragments())}</span>
+              </div>
               <div class="text-right">
                 <div class="text-[11px] text-slate-400">Всего кораблей</div>
                 <div class="text-2xl font-extrabold text-cyan-300 tabular-nums">${fmtNum(total)}</div>
@@ -3255,14 +3347,21 @@
                     <div class="rounded-xl bg-space-900/80 border border-cyan-400/25 p-3">
                       <div class="flex items-center justify-between text-xs mb-1.5">
                         <span class="font-bold text-white">
-                          ${f.type === 'attack' ? '⚔️ Атака' : f.type === 'bot_attack' ? '🚨 Атака на вас!' : f.type === 'scout' ? '👁️ Разведка' : f.type === 'bot_scout' ? '👁️ Враг. разведка' : f.type === 'transfer' ? '🛡️ Переброска' : '↩️ Возвращение'}:
+                          ${f.type === 'attack' ? '⚔️ Атака' : f.type === 'bot_attack' ? '🚨 Атака на вас!' : f.type === 'scout' ? '👁️ Разведка' : f.type === 'bot_scout' ? '👁️ Враг. разведка' : f.type === 'transfer' ? '🛡️ Переброска' : f.type === 'defend' ? '🛡 Подкрепление' : '↩️ Возвращение'}:
                           <button type="button" data-focus-planet="${f.originPlanetId || ''}" class="text-cyan-200 hover:text-white underline decoration-dotted underline-offset-2 ml-1">${getOriginPlanetName(f)}</button>
                           <span class="text-slate-400"> → </span>
                           <button type="button" data-focus-planet="${f.targetId || ''}" class="${f.type === 'bot_attack' ? 'text-rose-300' : 'text-emerald-300'} hover:text-white underline decoration-dotted underline-offset-2">${f.targetName}</button>
                         </span>
                         <span class="text-cyan-300 font-bold tabular-nums" data-countdown-end="${f.arrivesAt}">${fmtDuration((f.arrivesAt - now) / 1000)}</span>
                       </div>
-                      <div class="text-[11px] text-slate-400 mb-2">Численность: <strong class="text-white">${fmtNum(f.ships)}</strong> кор.</div>
+                      <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 mb-2">
+                        <span>Численность: <strong class="text-white">${fmtNum(f.ships)}</strong> кор.</span>
+                        ${(f.type === 'transfer' || f.type === 'defend') ? `
+                          <button type="button" data-speedup-flight="${f.uid}" class="px-2.5 py-1 rounded-lg text-[10px] font-bold ${getSpeedFragments() > 0 ? 'bg-amber-500/25 border border-amber-400/50 text-amber-200 hover:bg-amber-500/40' : 'bg-slate-800/70 border border-slate-700 text-slate-500 cursor-not-allowed'}" ${getSpeedFragments() > 0 ? '' : 'disabled'}>
+                            ⚡ Ускорить −66% (1 фрагм.)
+                          </button>
+                        ` : ''}
+                      </div>
                       <div class="w-full h-1.5 rounded-full bg-space-950 overflow-hidden">
                         <div class="h-full bg-gradient-to-r from-cyan-400 to-violet-500" style="width:${pct.toFixed(1)}%"></div>
                       </div>
@@ -3323,12 +3422,29 @@
       }));
       document.querySelectorAll('[data-attack-id]').forEach(b => b.addEventListener('click', () => openAttackModal(b.dataset.attackId)));
       document.querySelectorAll('[data-focus-planet]').forEach(b => b.addEventListener('click', () => focusPlanetInGalaxy(b.dataset.focusPlanet)));
+      document.querySelectorAll('[data-speedup-flight]').forEach(b => b.addEventListener('click', () => speedUpFlight(b.dataset.speedupFlight)));
       const recallBtn = document.getElementById('btn-recall-all-capital');
       if (recallBtn) recallBtn.addEventListener('click', () => recallAllFleetToCapital());
     }
 
     // --- 4. GALAXY (Interactive 3D Island Galaxy — 120 Planets/Strongholds) ---
     const THREAT_STYLES = {
+      blackhole: {
+        id: 'blackhole', label: 'Чёрная дыра', short: 'Дыра',
+        base: '#090714', dark: '#020106', light: '#a855f7', cloud: 'rgba(192,132,252,0.55)',
+        hex: 0x0b0618, emissive: 0x6b21a8, glow: 0xc084fc, ring: 0xa855f7,
+        dot: 'bg-purple-500', text: 'text-purple-300', badge: 'bg-purple-500/25 text-purple-200 border border-purple-400/60',
+        border: 'border-purple-500/75', lbl: 'bg-purple-950/90 text-purple-200 border-purple-400/70',
+        sphere: 'radial-gradient(circle at 38% 38%, #1e1b4b 0%, #090514 55%, #000000 100%)'
+      },
+      bonus: {
+        id: 'bonus', label: 'Бонусная планета', short: 'Бонус',
+        base: '#0ea5e9', dark: '#0c4a6e', light: '#7dd3fc', cloud: 'rgba(186,230,253,0.45)',
+        hex: 0x00a8ff, emissive: 0x0284c7, glow: 0x38bdf8, ring: 0x38bdf8,
+        dot: 'bg-sky-400', text: 'text-sky-300', badge: 'bg-sky-500/25 text-sky-200 border border-sky-400/60',
+        border: 'border-sky-400/75', lbl: 'bg-sky-950/90 text-sky-200 border-sky-400/70',
+        sphere: 'radial-gradient(circle at 32% 30%, #bae6fd 0%, #0ea5e9 45%, #075985 100%)'
+      },
       mine: {
         id: 'mine', label: 'Ваша планета', short: 'Ваши',
         base: '#10b981', dark: '#064e3b', light: '#6ee7b7', cloud: 'rgba(209,250,229,0.30)',
@@ -3380,6 +3496,8 @@
     };
 
     function getTargetThreatTier(node) {
+      if (node.isBlackHole) return 'blackhole';
+      if (node.isBonus) return 'bonus';
       if (node.isMine) return 'mine';
       if (node.owner === 'pirate') return 'pirate';
       if (node.owner === 'neutral') return 'neutral';
@@ -3654,7 +3772,7 @@
                     <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 mt-0.5 text-[11px]">
                       <span class="text-slate-400">${sel.system} • Ур. ${sel.level}</span>
                       <span class="text-slate-200">Флот: <strong class="${selStyle.text}">${isTargetScouted(sel) ? fmtNum(sel.fleet) : '???'}</strong></span>
-                      ${!sel.isMine ? `<span class="text-amber-300">+${fmtNum(sel.rewardScrap)} обл.${sel.owner === 'pirate' ? ' • 💎 до 50 • 🎁 арт.' : ''}</span>` : ''}
+                      ${sel.isBlackHole ? `<span class="text-purple-300 font-bold">🕳️ Чёрная дыра Ур.${sel.level} • Защита: ${fmtNum(getBlackHoleDefense(sel.level))}</span>` : ''}${sel.isBonus ? `<span class="text-sky-300 font-bold">★ Бонус: +${sel.bonusValue}% ${BONUS_STAT_LABELS[sel.bonusStat] || sel.bonusStat} (${fmtDuration(Math.max(0, ((sel.bonusExpiresAt || 0) - Date.now()) / 1000))})</span>` : ''}${!sel.isMine ? `<span class="text-amber-300">+${fmtNum(sel.rewardScrap)} обл.${sel.owner === 'pirate' ? ' • 💎 до 50 • 🎁 арт.' : ''}</span>` : ''}
                     </div>
                   </div>
                 </div>
@@ -3692,6 +3810,10 @@
               <button type="button" id="btn-g3d-inv-dock" class="px-3 py-2.5 rounded-2xl bg-space-950/90 hover:bg-space-850 text-amber-200 text-xs font-bold shadow-2xl border border-amber-400/45 backdrop-blur-md flex items-center gap-1.5 whitespace-nowrap">
                 <i data-lucide="shield" class="w-4 h-4 text-amber-300"></i>
                 <span class="hidden sm:inline">Одежда</span>
+              </button>
+              <button type="button" id="btn-g3d-clan-dock" class="px-3 py-2.5 rounded-2xl bg-space-950/90 hover:bg-space-850 text-sky-200 text-xs font-bold shadow-2xl border border-sky-400/45 backdrop-blur-md flex items-center gap-1.5 whitespace-nowrap">
+                <i data-lucide="users" class="w-4 h-4 text-sky-300"></i>
+                <span class="hidden sm:inline">Клан</span>
               </button>
             </div>
 
@@ -3822,7 +3944,7 @@
       const selNode = allNodes.find(n => n.id === selectedGalaxyPlanetId) || allNodes[0];
 
       // Group planets by threat tier for ultra-fast InstancedMesh rendering (only 5 draw calls for 1,020+ planets!)
-      const buckets = { mine: [], neutral: [], pirate: [], weak: [], equal: [], strong: [] };
+      const buckets = { mine: [], bonus: [], blackhole: [], neutral: [], pirate: [], weak: [], equal: [], strong: [] };
       allNodes.forEach(n => {
         const tier = getTargetThreatTier(n);
         if (!buckets[tier]) buckets[tier] = [];
@@ -3853,7 +3975,8 @@
         list.forEach((n, idx) => {
           const wp = getWorldPos(n);
           const isTerra = n.id === 'terra-1';
-          const radius = isTerra ? 3.8 : (n.isMine ? 2.1 + n.level * 0.25 : (1.15 + n.level * 0.25));
+          const baseRad = isTerra ? 3.8 : (n.isMine ? 2.1 + n.level * 0.25 : (1.15 + n.level * 0.25));
+          const radius = (n.isBonus || n.isBlackHole) ? baseRad * 2.0 : baseRad;
           dummy.position.set(wp.x, wp.y, wp.z);
           dummy.rotation.set(0, idx * 0.7, 0);
           dummy.scale.setScalar(radius);
@@ -3866,6 +3989,39 @@
       });
 
       // Golden protective rings around ALL capital planets (protected!) + selection highlight
+      // Translucent shield bubble around all player planets when Planetary Shield is active
+      if (typeof isPlayerShielded === 'function' && isPlayerShielded()) {
+        const shGeo = new THREE.SphereGeometry(1, 20, 16);
+        const shMat = new THREE.MeshBasicMaterial({
+          color: 0x38bdf8,
+          transparent: true,
+          opacity: 0.22,
+          depthWrite: false
+        });
+        const shWireMat = new THREE.MeshBasicMaterial({
+          color: 0x7dd3fc,
+          wireframe: true,
+          transparent: true,
+          opacity: 0.14,
+          depthWrite: false
+        });
+        allNodes.forEach(n => {
+          if (!n.isMine) return;
+          const wp = getWorldPos(n);
+          const isTerra = n.id === 'terra-1';
+          const baseRad = isTerra ? 3.8 : (2.1 + n.level * 0.25);
+          const r = (n.isBonus || n.isBlackHole) ? baseRad * 2.0 : baseRad;
+          const bub = new THREE.Mesh(shGeo, shMat);
+          bub.position.set(wp.x, wp.y, wp.z);
+          bub.scale.setScalar(r * 1.48);
+          scene.add(bub);
+          const wir = new THREE.Mesh(shGeo, shWireMat);
+          wir.position.set(wp.x, wp.y, wp.z);
+          wir.scale.setScalar(r * 1.50);
+          scene.add(wir);
+        });
+      }
+
       const capRingGeo = new THREE.RingGeometry(1.38, 1.72, 32);
       const capRingMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24, side: THREE.DoubleSide, transparent: true, opacity: 0.85 });
       allNodes.forEach(n => {
@@ -4214,6 +4370,17 @@
           renderView();
         });
       }
+      const clanDock = document.getElementById('btn-g3d-clan-dock');
+      if (clanDock) {
+        clanDock.addEventListener('click', () => {
+          SoundFX.click();
+          galaxyListDrawerOpen = false;
+          galaxyAttackMode = false;
+          currentTab = 'clans';
+          renderNav();
+          renderView();
+        });
+      }
       const invDock = document.getElementById('btn-g3d-inv-dock');
       if (invDock) {
         invDock.addEventListener('click', () => {
@@ -4481,6 +4648,8 @@
             }).join('')}
           </div>
 
+          ${renderShieldPanel()}
+
           <!-- Total Equipped Clothing Bonus Summary -->
           <div class="glass-panel rounded-2xl p-4 border border-cyan-400/30 space-y-2.5">
             <div class="flex flex-wrap items-center justify-between gap-2">
@@ -4587,6 +4756,7 @@
       if (salvAllBtn) salvAllBtn.addEventListener('click', () => salvageAllUnequipped());
       document.querySelectorAll('[data-salvage-item]').forEach(b => b.addEventListener('click', () => salvageItem(b.dataset.salvageItem)));
       document.querySelectorAll('[data-upgrade-item]').forEach(b => b.addEventListener('click', () => upgradeClothingItem(b.dataset.upgradeItem)));
+      document.querySelectorAll('[data-activate-shield]').forEach(b => b.addEventListener('click', () => activateShield(b.dataset.activateShield)));
       document.querySelectorAll('[data-unequip]').forEach(b => b.addEventListener('click', () => unequipCategory(b.dataset.unequip, b.dataset.unequipId || null)));
       document.querySelectorAll('[data-inspect-item]').forEach(b => b.addEventListener('click', () => openItemModal(b.dataset.inspectItem)));
       document.querySelectorAll('[data-inv-cat]').forEach(b => b.addEventListener('click', () => {
@@ -4685,7 +4855,7 @@
               Суммарные бонусы от талантов: Атака <strong class="text-rose-300">+${tb.attack}%</strong> • Защита <strong class="text-sky-300">+${tb.defense}%</strong> • Добыча <strong class="text-amber-300">+${tb.production}%</strong> • Скорость <strong class="text-cyan-300">+${tb.speed}%</strong>
             </div>
             <button id="btn-reset-talents" type="button" class="px-3.5 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-600/50 text-slate-200 disabled:opacity-40" ${totalSpent > 0 ? '' : 'disabled'}>
-              Сбросить таланты
+              Сбросить таланты (${getTalentResetCost() === 0 ? 'бесплатно' : `${getTalentResetCost()} крист.`})
             </button>
           </div>
         </div>
@@ -4760,6 +4930,8 @@
               <p class="text-[10px] text-slate-500">Локальное сохранение профиля в браузере (пароль хэшируется и не хранится в открытом виде).</p>
             `}
           </div>
+
+          ${renderShieldPanel()}
 
           <div class="glass-panel rounded-2xl p-4 border border-cyan-400/30 space-y-3">
             <div class="flex flex-wrap items-center justify-between gap-2">
@@ -4905,6 +5077,7 @@
           renderView();
         });
       }
+      document.querySelectorAll('[data-activate-shield]').forEach(b => b.addEventListener('click', () => activateShield(b.dataset.activateShield)));
       const logoutBtn = document.getElementById('btn-acct-logout');
       if (logoutBtn) {
         logoutBtn.addEventListener('click', () => {
@@ -5074,6 +5247,17 @@
         SoundFX.click();
         renderView();
       }));
+      const bhCreate = document.getElementById('btn-bh-create');
+      if (bhCreate) bhCreate.addEventListener('click', () => {
+        startBlackHoleRally(
+          document.getElementById('bh-lvl-sel')?.value || 1,
+          document.getElementById('bh-min-sel')?.value || 10,
+          document.getElementById('bh-ships-in')?.value || 1
+        );
+      });
+      document.querySelectorAll('[data-bh-launch]').forEach(b => b.addEventListener('click', () => resolveBlackHoleRally(b.dataset.bhLaunch)));
+      document.querySelectorAll('[data-bh-cancel]').forEach(b => b.addEventListener('click', () => cancelBlackHoleRally(b.dataset.bhCancel)));
+      document.querySelectorAll('[data-activate-rad]').forEach(b => b.addEventListener('click', () => activateRadiation(b.dataset.activateRad)));
       document.querySelectorAll('[data-focus-planet]').forEach(b => b.addEventListener('click', () => {
         focusPlanetInGalaxy(b.dataset.focusPlanet);
       }));
@@ -5081,60 +5265,156 @@
 
     // --- 9. SHOP ---
     function viewShop() {
+      const crystalPacksUah = [
+        { id: 'cr_100',  name: '100 кристаллов',   amount: 100,  priceUah: 29,  badge: 'Старт' },
+        { id: 'cr_500',  name: '500 кристаллов',   amount: 500,  priceUah: 99,  badge: 'Хит' },
+        { id: 'cr_1500', name: '1 500 кристаллов', amount: 1500, priceUah: 249, badge: 'Выгодно' },
+        { id: 'cr_5000', name: '5 000 кристаллов', amount: 5000, priceUah: 699, badge: 'Император' }
+      ];
+      const gearPacksUah = [
+        { id: 'gr_common',    rarity: 'common',    name: 'Серая одежда (+3%)',    priceUah: 19, frame: 'border-slate-400/40' },
+        { id: 'gr_rare',      rarity: 'rare',      name: 'Зелёная одежда (+7%)',  priceUah: 49, frame: 'border-emerald-400/50' },
+        { id: 'gr_legendary', rarity: 'legendary', name: 'Красная одежда (+15%)', priceUah: 129, frame: 'border-red-400/60' }
+      ];
+      const meteorPacksUah = [
+        { id: 'mt_common',    rarity: 'common',    name: 'Обычный метеорит',     desc: 'Шанс: 70% серая • 25% зел. • 5% красн.',  priceUah: 25, frame: 'border-slate-400/40' },
+        { id: 'mt_rare',      rarity: 'rare',      name: 'Редкий метеорит',      desc: 'Шанс: 20% серая • 60% зел. • 20% красн.', priceUah: 69, frame: 'border-emerald-400/55' },
+        { id: 'mt_legendary', rarity: 'legendary', name: 'Легендарный метеорит', desc: 'Шанс: 40% зел. • 60% красн.',             priceUah: 149, frame: 'border-red-400/65' }
+      ];
+
       return `
-        <div class="space-y-4">
+        <div class="space-y-5">
           <div class="glass-panel rounded-2xl p-4 sm:p-5 border border-fuchsia-400/35">
             <div class="flex flex-wrap items-center justify-between gap-3">
               <div>
-                <h2 class="text-xl sm:text-2xl font-extrabold text-white">Магазин кристаллов</h2>
-                <p class="text-xs text-slate-300 mt-1">
-                  Кристаллы нужны для запуска экспедиций и не заменяют обломки в развитии планет.
-                </p>
+                <h2 class="text-xl sm:text-2xl font-extrabold text-white">Магазин (цены в грн)</h2>
+                <p class="text-xs text-slate-300 mt-1">Кристаллы, готовая одежда и метеориты со случайной экипировкой.</p>
               </div>
               <div class="px-4 py-2 rounded-xl bg-fuchsia-950/70 border border-fuchsia-400/40 text-fuchsia-200 font-extrabold text-base flex items-center gap-2">
                 <i data-lucide="gem" class="w-4 h-4 text-fuchsia-400"></i> ${fmtNum(state.crystals)}
               </div>
             </div>
             <div class="mt-3 p-3 rounded-xl bg-amber-500/12 border border-amber-400/30 text-xs text-amber-200">
-              Реальные платежи отключены в локальном прототипе (Этап 4). Вы можете бесплатно начислить демо-кристаллы для тестирования экспедиций.
+              Реальная онлайн-оплата (Monobank / LiqPay / WayForPay) пока не подключена. Сейчас покупки работают в <strong>демо-режиме</strong> — можно бесплатно тестировать начисление кристаллов, одежду и открытие метеоритов.
             </div>
           </div>
 
-          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-            ${GAME_CONFIG.crystalPacks.map(pk => `
-              <div class="glass-panel rounded-2xl p-4 flex flex-col justify-between gap-4 border border-fuchsia-400/25">
-                <div>
-                  <span class="inline-block text-[10px] font-bold px-2 py-0.5 rounded-full bg-fuchsia-500/25 text-fuchsia-200 mb-2">${pk.tag}</span>
-                  <h3 class="text-base font-bold text-white">${pk.name}</h3>
-                  <div class="text-2xl font-extrabold text-fuchsia-300 mt-2 flex items-center gap-1.5">
-                    <i data-lucide="gem" class="w-5 h-5"></i> +${pk.amount}
+          <div class="space-y-2.5">
+            <h3 class="text-sm font-bold text-fuchsia-300">💎 Кристаллы</h3>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              ${crystalPacksUah.map(pk => `
+                <div class="glass-panel rounded-2xl p-4 flex flex-col justify-between gap-3 border border-fuchsia-400/30">
+                  <div>
+                    <span class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-fuchsia-500/20 text-fuchsia-200">${pk.badge}</span>
+                    <div class="text-lg font-extrabold text-white mt-2">${pk.name}</div>
                   </div>
+                  <button type="button" data-buy-cry-uah="${pk.amount}" data-buy-label="${pk.name}" class="w-full py-2.5 rounded-xl text-xs font-extrabold bg-gradient-to-r from-fuchsia-500 to-violet-600 text-white hover:brightness-110">
+                    ${pk.priceUah} грн (демо)
+                  </button>
                 </div>
-                <button type="button" data-buy-pack="${pk.id}" class="w-full py-2.5 rounded-xl text-xs font-bold bg-gradient-to-r from-fuchsia-600 to-violet-600 hover:brightness-110 text-white shadow-lg">
-                  ${pk.priceLabel}
-                </button>
-              </div>
-            `).join('')}
+              `).join('')}
+            </div>
+          </div>
+
+          <div class="space-y-2.5">
+            <h3 class="text-sm font-bold text-amber-300">☄️ Метеориты (открытие случайной одежды)</h3>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              ${meteorPacksUah.map(mt => `
+                <div class="glass-panel rounded-2xl p-4 flex flex-col justify-between gap-3 border ${mt.frame}">
+                  <div>
+                    <div class="text-base font-extrabold text-white">${mt.name}</div>
+                    <p class="text-[11px] text-slate-300 mt-1">${mt.desc}</p>
+                  </div>
+                  <button type="button" data-buy-meteor="${mt.rarity}" data-buy-label="${mt.name}" class="w-full py-2.5 rounded-xl text-xs font-extrabold bg-gradient-to-r from-amber-500 to-orange-500 text-space-950 hover:brightness-110">
+                    Открыть — ${mt.priceUah} грн (демо)
+                  </button>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+
+          <div class="space-y-2.5">
+            <h3 class="text-sm font-bold text-sky-300">🛡️ Защитные щиты (за кристаллы)</h3>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              ${SHIELD_TIERS.map(t => {
+                const now = Date.now();
+                const active = isPlayerShielded();
+                const cdEnd = Number(state.shield?.cooldowns?.[t.id]) || 0;
+                const onCd = cdEnd > now && (!active || state.shield?.activeId !== t.id);
+                const canAfford = (Number(state.crystals) || 0) >= t.cost;
+                const disabled = active || onCd || !canAfford;
+                return `
+                  <div class="glass-panel rounded-2xl p-4 flex flex-col justify-between gap-3 border border-sky-400/35">
+                    <div>
+                      <div class="text-base font-extrabold text-white">${t.label}</div>
+                      <p class="text-[11px] text-slate-300 mt-1">${onCd ? `Перезарядка: ${fmtDuration((cdEnd - now) / 1000)}` : `После окончания: ${t.cdLabel}`}</p>
+                    </div>
+                    <button type="button" data-buy-shield="${t.id}" ${!canAfford ? 'disabled' : ''} class="w-full py-2.5 rounded-xl text-xs font-extrabold ${!canAfford ? 'bg-slate-800/70 border border-slate-700 text-slate-500 cursor-not-allowed' : 'bg-gradient-to-r from-sky-500 to-cyan-500 text-space-950 hover:brightness-110'}">
+                      Купить — ${t.cost} крист. (в наличии: ${Number(state.shield?.stock?.[t.id]) || 0})
+                    </button>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          </div>
+
+          <div class="space-y-2.5">
+            <h3 class="text-sm font-bold text-cyan-300">🛡️ Одежда напрямую</h3>
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              ${gearPacksUah.map(gr => `
+                <div class="glass-panel rounded-2xl p-4 flex flex-col justify-between gap-3 border ${gr.frame}">
+                  <div>
+                    <div class="text-base font-extrabold text-white">${gr.name}</div>
+                    <p class="text-[11px] text-slate-400 mt-1">Случайная категория (атака / защита / добыча / скорость).</p>
+                  </div>
+                  <button type="button" data-buy-gear="${gr.rarity}" data-buy-label="${gr.name}" class="w-full py-2.5 rounded-xl text-xs font-extrabold bg-cyan-500/25 border border-cyan-400/50 text-cyan-100 hover:bg-cyan-500/40">
+                    Получить — ${gr.priceUah} грн (демо)
+                  </button>
+                </div>
+              `).join('')}
+            </div>
           </div>
         </div>
       `;
     }
     function bindShop() {
-      document.querySelectorAll('[data-buy-pack]').forEach(b => {
+      document.querySelectorAll('[data-buy-shield]').forEach(b => {
+        b.addEventListener('click', () => buyShield(b.dataset.buyShield));
+      });
+      document.querySelectorAll('[data-buy-cry-uah]').forEach(b => {
         b.addEventListener('click', () => {
-          const pk = GAME_CONFIG.crystalPacks.find(p => p.id === b.dataset.buyPack);
-          if (!pk) return;
-          state.crystals += pk.amount;
-          logEvent('info', `Начислен демо-пакет «${pk.name}»: +${pk.amount} кристаллов.`);
+          const amt = Number(b.dataset.buyCryUah) || 0;
+          state.crystals += amt;
           SoundFX.loot();
-          showToast('Демо-кристаллы начислены', `+${pk.amount} кристаллов для тестирования экспедиций.`, 'violet');
-          saveState();
-          updateHeader();
-          renderView();
+          showToast('Кристаллы начислены', `+${fmtNum(amt)} кристаллов (${b.dataset.buyLabel}).`, 'violet');
+          saveState(); updateHeader(); renderView();
+        });
+      });
+      document.querySelectorAll('[data-buy-gear]').forEach(b => {
+        b.addEventListener('click', () => {
+          const item = rollItemOfRarity(b.dataset.buyGear, 'Магазин');
+          state.inventory.unshift(item);
+          SoundFX.victory();
+          showToast('Одежда получена!', `${item.name} (+${getItemBonus(item)}%)`, b.dataset.buyGear === 'legendary' ? 'red' : (b.dataset.buyGear === 'rare' ? 'green' : 'gold'));
+          saveState(); renderView();
+        });
+      });
+      document.querySelectorAll('[data-buy-meteor]').forEach(b => {
+        b.addEventListener('click', () => {
+          const tier = b.dataset.buyMeteor;
+          const r = Math.random();
+          let dropRarity = 'common';
+          if (tier === 'legendary') dropRarity = r < 0.60 ? 'legendary' : 'rare';
+          else if (tier === 'rare') dropRarity = r < 0.20 ? 'legendary' : (r < 0.80 ? 'rare' : 'common');
+          else dropRarity = r < 0.05 ? 'legendary' : (r < 0.30 ? 'rare' : 'common');
+          const item = rollItemOfRarity(dropRarity, b.dataset.buyLabel);
+          state.inventory.unshift(item);
+          SoundFX.victory();
+          showToast(`☄️ Из метеорита выпало!`, `${item.name} (${GAME_CONFIG.rarities[dropRarity].name}, +${getItemBonus(item)}%)`, dropRarity === 'legendary' ? 'red' : (dropRarity === 'rare' ? 'green' : 'gold'));
+          saveState(); renderView();
         });
       });
     }
-
     // =========================================================================
     // 8. LIVE TICK & TIMERS
     // =========================================================================
@@ -5147,6 +5427,9 @@
         const now = Date.now();
         applyProduction(simSpeed);
         tickBots(simSpeed);
+        if (typeof ensureBonusPlanets === 'function') ensureBonusPlanets();
+        if (typeof ensureBlackHoles === 'function') ensureBlackHoles();
+        if (typeof tickBlackHoleRallies === 'function') tickBlackHoleRallies();
         if (simSpeed > 1) {
           // Accelerate ALL timers (flights + expeditions) by simSpeed (x10 / x30 / x60)
           const deltaMs = (simSpeed - 1) * 1000;
@@ -5308,11 +5591,14 @@
         }
       });
 
+      ensureBonusPlanets();
+      ensureBlackHoles();
       processOfflineProgress();
       renderNav();
       updateHeader();
       renderView();
       startGameLoop();
+      showAuthGateIfNeeded();
     });
   
     window.addEventListener('keydown', (e) => {
@@ -5462,6 +5748,707 @@
         focusPlanetInGalaxy(localCap.id);
       });
     };
+  
+    // =========================================================================
+    // BONUS PLANETS (3-4 per galaxy, 2x size, vivid blue, 5h respawn)
+    // =========================================================================
+    const BONUS_PLANET_DURATION_MS = 5 * 60 * 60 * 1000;
+    const BONUS_STAT_KEYS = ['attack', 'defense', 'production', 'speed', 'lootAttack', 'lootDefense'];
+    const BONUS_STAT_LABELS = {
+      attack: 'Атака',
+      defense: 'Защита',
+      production: 'Добыча',
+      speed: 'Скорость',
+      lootAttack: 'Трофей (атака)',
+      lootDefense: 'Трофей (защита)'
+    };
+
+    function ensureBonusPlanets() {
+      if (!state || !Array.isArray(state.galaxyTargets)) return;
+      const now = Date.now();
+      let changed = false;
+
+      // Remove expired bonus planets from targets (and clear bonus flag from owned planets)
+      const beforeLen = state.galaxyTargets.length;
+      state.galaxyTargets = state.galaxyTargets.filter(t => {
+        if (t.isBonus && t.bonusExpiresAt && now >= t.bonusExpiresAt) {
+          changed = true;
+          return false;
+        }
+        return true;
+      });
+      if (state.galaxyTargets.length !== beforeLen) changed = true;
+
+      state.planets.forEach(p => {
+        if (p.isBonus && p.bonusExpiresAt && now >= p.bonusExpiresAt) {
+          p.isBonus = false;
+          p.bonusStat = null;
+          p.bonusValue = 0;
+          changed = true;
+        }
+      });
+
+      // Ensure 3-4 bonus planets per galaxy (1..GALAXY_COUNT)
+      const gCount = typeof GALAXY_COUNT !== 'undefined' ? GALAXY_COUNT : 10;
+      for (let g = 1; g <= gCount; g++) {
+        const existingInTargets = state.galaxyTargets.filter(t => t.isBonus && (t.galaxyId || 1) === g).length;
+        const existingInMine = state.planets.filter(p => p.isBonus && (p.galaxyId || 1) === g).length;
+        const totalInG = existingInTargets + existingInMine;
+        const desired = 3 + ((g % 2 === 0) ? 1 : 0); // 3 or 4 per galaxy
+        for (let i = totalInG; i < desired; i++) {
+          const stat = BONUS_STAT_KEYS[Math.floor(Math.random() * BONUS_STAT_KEYS.length)];
+          const val = 50 + Math.floor(Math.random() * 21); // +50% to +70%
+          const angle = Math.random() * Math.PI * 2;
+          const dist = 28 + Math.random() * 58;
+          const bid = `bonus_g${g}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+          state.galaxyTargets.push({
+            id: bid,
+            name: `★ ${BONUS_STAT_LABELS[stat]}`,
+            system: `Галактика ${g}`,
+            galaxyId: g,
+            level: 3 + Math.floor(Math.random() * 4),
+            fleet: 35 + Math.floor(Math.random() * 45),
+            owner: 'neutral',
+            ownerName: 'Бонусная планета',
+            isCapital: false,
+            isBonus: true,
+            bonusStat: stat,
+            bonusValue: val,
+            bonusExpiresAt: now + BONUS_PLANET_DURATION_MS,
+            rewardScrap: 250 + val * 3,
+            angle,
+            dist,
+            x: +(Math.cos(angle) * dist).toFixed(1),
+            y: 0,
+            z: +(Math.sin(angle) * dist).toFixed(1)
+          });
+          changed = true;
+        }
+      }
+      if (changed) saveState();
+    }
+
+    // =========================================================================
+    // CLANS (500 crystals to create, max 10 members, no friendly fire, defend fleets)
+    // =========================================================================
+    const CLAN_CREATE_COST = 500;
+    const CLAN_MAX_MEMBERS = 10;
+
+    function viewClans() {
+      const myClan = state.clan || null;
+      const bpBuffs = getActiveBonusPlanetBuffs();
+      const myNick = (state.account && state.account.login) || state.playerName || 'Император';
+
+      if (!myClan) {
+        return `
+          <div class="space-y-4">
+            <div class="glass-panel-cyan rounded-3xl p-5 border border-sky-400/35">
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 class="text-xl sm:text-2xl font-extrabold text-white">Кланы и альянсы</h2>
+                  <p class="text-xs text-slate-300 mt-1">До <strong>${CLAN_MAX_MEMBERS} игроков</strong> в клане. Соклановцев нельзя атаковать, можно отправлять флот на защиту их планет, а бонусные планеты (+50–70%) работают на весь клан.</p>
+                </div>
+                <div class="px-3.5 py-2 rounded-xl bg-fuchsia-950/70 border border-fuchsia-400/40 text-fuchsia-200 font-bold text-sm flex items-center gap-1.5">
+                  <i data-lucide="gem" class="w-4 h-4 text-fuchsia-400"></i> ${fmtNum(state.crystals)}
+                </div>
+              </div>
+            </div>
+
+            <div class="glass-panel rounded-2xl p-5 border border-indigo-400/25 space-y-3">
+              <h3 class="text-sm font-bold text-white">Создать свой клан (стоимость: ${CLAN_CREATE_COST} кристаллов)</h3>
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <input id="clan-name-in" type="text" maxlength="24" placeholder="Название клана" class="sm:col-span-2 rounded-xl bg-space-900 border border-indigo-400/30 px-3 py-2 text-xs text-white focus:outline-none focus:border-cyan-400" />
+                <input id="clan-tag-in" type="text" maxlength="5" placeholder="Тег (напр. IMP)" class="rounded-xl bg-space-900 border border-indigo-400/30 px-3 py-2 text-xs text-white uppercase focus:outline-none focus:border-cyan-400" />
+              </div>
+              <button id="btn-clan-create" type="button" class="px-5 py-2.5 rounded-xl text-xs font-bold ${state.crystals >= CLAN_CREATE_COST ? 'bg-gradient-to-r from-sky-500 to-cyan-500 text-space-950 hover:brightness-110' : 'bg-slate-800 text-slate-500 border border-slate-700 cursor-not-allowed'}">
+                Создать клан за ${CLAN_CREATE_COST} кристаллов
+              </button>
+            </div>
+
+            <div class="glass-panel rounded-2xl p-4 border border-sky-400/25 space-y-2">
+              <h3 class="text-sm font-bold text-sky-300">Активные бонусные планеты (+50–70% на 5ч)</h3>
+              <p class="text-[11px] text-slate-400">В каждой из ${GALAXY_COUNT} галактик появляются по 3–4 ярко-синие планеты увеличенного размера (×2). Один игрок может захватить хоть все.</p>
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                ${state.galaxyTargets.filter(t => t.isBonus).slice(0, 9).map(bp => `
+                  <button type="button" data-focus-planet="${bp.id}" class="text-left rounded-xl bg-sky-950/50 border border-sky-400/35 hover:border-sky-300 p-2.5 text-xs transition">
+                    <div class="flex justify-between font-bold text-sky-200">
+                      <span>${bp.name}</span>
+                      <span>+${bp.bonusValue}%</span>
+                    </div>
+                    <div class="text-[10px] text-slate-300 mt-0.5">${bp.system} • Исчезнет через ${fmtDuration(Math.max(0, (bp.bonusExpiresAt - Date.now()) / 1000))}</div>
+                  </button>
+                `).join('')}
+              </div>
+            </div>
+            ${renderBlackHoleAndRadiationsPanel()}
+          </div>
+        `;
+      }
+
+      const members = myClan.members || [{ name: myNick, role: 'Лидер', planets: state.planets.length, fleet: getTotalFleet(), isMe: true }];
+      const defFlights = state.flights.filter(f => f.type === 'defend');
+
+      return `
+        <div class="space-y-4">
+          <div class="glass-panel-cyan rounded-3xl p-5 border border-sky-400/40 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div class="flex items-center gap-2">
+                <span class="px-2 py-0.5 rounded-lg bg-sky-500/25 border border-sky-400/50 text-sky-200 text-xs font-extrabold">[${myClan.tag}]</span>
+                <h2 class="text-xl sm:text-2xl font-extrabold text-white">${myClan.name}</h2>
+              </div>
+              <p class="text-xs text-slate-300 mt-1">Участников: <strong>${members.length} / ${CLAN_MAX_MEMBERS}</strong> • Атака соклановцев запрещена</p>
+            </div>
+            <button id="btn-clan-leave" type="button" class="px-3.5 py-2 rounded-xl text-xs font-bold bg-rose-500/20 border border-rose-400/40 text-rose-200 hover:bg-rose-500/35">Покинуть клан</button>
+          </div>
+
+          <div class="glass-panel rounded-2xl p-4 border border-sky-400/30 space-y-2">
+            <h3 class="text-sm font-bold text-sky-300">Общие бонусы клана от бонусных планет (${bpBuffs.list.length})</h3>
+            ${bpBuffs.list.length > 0 ? `
+              <div class="flex flex-wrap gap-2 text-xs">
+                ${BONUS_STAT_KEYS.filter(k => bpBuffs[k] > 0).map(k => `
+                  <span class="px-2.5 py-1 rounded-xl bg-sky-500/20 border border-sky-400/45 text-sky-100 font-bold">${BONUS_STAT_LABELS[k]}: +${bpBuffs[k]}%</span>
+                `).join('')}
+              </div>
+            ` : `<p class="text-xs text-slate-400">Захватите любую ярко-синюю бонусную планету в галактике — её бонус (+50–70% на 5 часов) сразу получит весь клан.</p>`}
+          </div>
+
+          <div class="glass-panel rounded-2xl p-4 border border-indigo-400/25 space-y-2.5">
+            <h3 class="text-sm font-bold text-white">Состав клана и защита флотом</h3>
+            <div class="space-y-2">
+              ${members.map(m => `
+                <div class="rounded-xl bg-space-900/75 border border-indigo-400/20 px-3 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div>
+                    <strong class="text-white">${m.name}</strong>
+                    <span class="ml-1.5 text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-200">${m.role || 'Боец'}</span>
+                    <div class="text-[10px] text-slate-400 mt-0.5">Планет: ${m.planets || 1} • Флот: ${fmtNum(m.fleet || 0)}</div>
+                  </div>
+                  ${m.isMe ? `<span class="text-[10px] text-emerald-300 font-bold">Вы</span>` : `
+                    <button type="button" data-defend-member="${m.name}" class="px-3 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-400/45 text-emerald-200 hover:bg-emerald-500/35 font-bold">
+                      🛡 Защитить флотом
+                    </button>
+                  `}
+                </div>
+              `).join('')}
+            </div>
+            ${defFlights.length > 0 ? `
+              <div class="pt-2 border-t border-indigo-400/15 space-y-1">
+                <div class="text-[11px] font-bold text-emerald-300">Активные подкрепления в пути:</div>
+                ${defFlights.map(f => `
+                  <div class="text-[11px] text-slate-200 flex justify-between bg-emerald-950/40 rounded-lg px-2.5 py-1.5 border border-emerald-400/25">
+                    <span>🛡 ${fmtNum(f.ships)} кор. → ${f.targetName || 'Соклановец'}</span>
+                    <span class="tabular-nums text-emerald-300" data-countdown-end="${f.arrivesAt}">${fmtDuration(Math.max(0, (f.arrivesAt - Date.now()) / 1000))}</span>
+                  </div>
+                `).join('')}
+              </div>
+            ` : ''}
+          </div>
+          ${renderBlackHoleAndRadiationsPanel()}
+        </div>
+      `;
+    }
+
+    function bindClans() {
+      const createBtn = document.getElementById('btn-clan-create');
+      if (createBtn) {
+        createBtn.addEventListener('click', () => {
+          if (state.crystals < CLAN_CREATE_COST) {
+            showToast('Недостаточно кристаллов', `Нужно ${CLAN_CREATE_COST} кристаллов для создания клана.`, 'red');
+            return;
+          }
+          const name = (document.getElementById('clan-name-in')?.value || '').trim();
+          const tag = (document.getElementById('clan-tag-in')?.value || '').trim().toUpperCase().slice(0, 5);
+          if (name.length < 2) return showToast('Ошибка', 'Введите название клана (от 2 символов).', 'red');
+          if (tag.length < 2) return showToast('Ошибка', 'Введите короткий тег клана (2–5 символов).', 'red');
+          state.crystals -= CLAN_CREATE_COST;
+          const myNick = (state.account && state.account.login) || state.playerName || 'Император';
+          state.clan = {
+            id: uid('clan'),
+            name,
+            tag,
+            createdAt: Date.now(),
+            members: [{ name: myNick, role: 'Лидер', planets: state.planets.length, fleet: getTotalFleet(), isMe: true }]
+          };
+          SoundFX.victory();
+          showToast('Клан создан!', `[${tag}] ${name} готов принимать до ${CLAN_MAX_MEMBERS} игроков.`, 'green');
+          saveState();
+          updateHeader();
+          renderView();
+        });
+      }
+      const leaveBtn = document.getElementById('btn-clan-leave');
+      if (leaveBtn) {
+        leaveBtn.addEventListener('click', () => {
+          state.clan = null;
+          showToast('Вы покинули клан', 'Теперь вы можете создать новый или вступить в другой.', 'cyan');
+          saveState();
+          renderView();
+        });
+      }
+      document.querySelectorAll('[data-focus-planet]').forEach(b => b.addEventListener('click', () => {
+        focusPlanetInGalaxy(b.dataset.focusPlanet);
+      }));
+    }
+
+    // =========================================================================
+    // AUTH GATE ON SITE VISIT (Login / Register + Gmail server hook)
+    // =========================================================================
+    function showAuthGateIfNeeded() {
+      if (state.sessionActive) return;
+      if (document.getElementById('auth-gate-overlay')) return;
+      const overlay = document.createElement('div');
+      overlay.id = 'auth-gate-overlay';
+      overlay.className = 'fixed inset-0 z-[70] flex items-center justify-center p-4 bg-space-950/90 backdrop-blur-md';
+      let mode = state.account ? 'login' : 'register';
+
+      const renderAuth = () => {
+        overlay.innerHTML = `
+          <div class="w-full max-w-md glass-panel-cyan rounded-3xl p-5 sm:p-6 border border-cyan-400/40 shadow-2xl space-y-4">
+            <div class="text-center space-y-1">
+              <div class="text-xs uppercase tracking-widest text-cyan-300 font-bold">Император Галактик</div>
+              <h2 class="text-xl font-extrabold text-white">${mode === 'login' ? 'Вход в аккаунт' : 'Регистрация'}</h2>
+              <p class="text-[11px] text-slate-400">Одна планета. Бесконечная галактика. Один император.</p>
+            </div>
+            <div class="grid grid-cols-2 gap-1.5 bg-space-900/80 p-1 rounded-xl border border-indigo-400/20 text-xs font-bold">
+              <button type="button" id="auth-tab-login" class="py-2 rounded-lg transition ${mode === 'login' ? 'bg-cyan-500 text-space-950' : 'text-slate-300 hover:text-white'}">Вход</button>
+              <button type="button" id="auth-tab-reg" class="py-2 rounded-lg transition ${mode === 'register' ? 'bg-cyan-500 text-space-950' : 'text-slate-300 hover:text-white'}">Регистрация</button>
+            </div>
+            <div class="space-y-2.5">
+              <input id="auth-login-in" type="text" maxlength="24" placeholder="${mode === 'login' ? 'Логин или Email' : 'Логин (никнейм)'}" value="${state.account ? (state.account.login || '') : ''}" class="w-full rounded-xl bg-space-900 border border-indigo-400/30 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-cyan-400" />
+              ${mode === 'register' ? `<input id="auth-email-in" type="email" placeholder="Email" class="w-full rounded-xl bg-space-900 border border-indigo-400/30 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-cyan-400" />` : ''}
+              <input id="auth-pass-in" type="password" placeholder="Пароль (от 4 символов)" class="w-full rounded-xl bg-space-900 border border-indigo-400/30 px-3.5 py-2.5 text-sm text-white focus:outline-none focus:border-cyan-400" />
+            </div>
+            <button type="button" id="auth-submit-btn" class="w-full py-3 rounded-xl text-sm font-extrabold bg-gradient-to-r from-cyan-500 to-blue-600 text-white hover:brightness-110 shadow-lg">
+              ${mode === 'login' ? 'Войти в игру' : 'Создать аккаунт и начать'}
+            </button>
+            <button type="button" id="auth-guest-btn" class="w-full text-[11px] text-slate-400 hover:text-slate-200 underline">
+              Продолжить без входа
+            </button>
+          </div>
+        `;
+        overlay.querySelector('#auth-tab-login').onclick = () => { mode = 'login'; renderAuth(); };
+        overlay.querySelector('#auth-tab-reg').onclick = () => { mode = 'register'; renderAuth(); };
+        overlay.querySelector('#auth-guest-btn').onclick = () => {
+          state.sessionActive = true;
+          saveState();
+          overlay.remove();
+        };
+        overlay.querySelector('#auth-submit-btn').onclick = () => {
+          const loginVal = (overlay.querySelector('#auth-login-in')?.value || '').trim();
+          const passVal = overlay.querySelector('#auth-pass-in')?.value || '';
+          const hashPass = (p) => {
+            let h = 2166136261;
+            for (let i = 0; i < p.length; i++) { h ^= p.charCodeAt(i); h = Math.imul(h, 16777619); }
+            return (h >>> 0).toString(16);
+          };
+          if (mode === 'login') {
+            if (!state.account) return showToast('Аккаунт не найден', 'Сначала зарегистрируйтесь.', 'red');
+            const idOk = loginVal.toLowerCase() === String(state.account.login || '').toLowerCase()
+              || loginVal.toLowerCase() === String(state.account.email || '').toLowerCase();
+            if (!idOk || hashPass(passVal) !== state.account.passHash) {
+              return showToast('Ошибка входа', 'Неверный логин/email или пароль.', 'red');
+            }
+            state.playerName = state.account.login;
+            state.sessionActive = true;
+            localStorage.setItem('ig_mp_name', state.playerName);
+            if (window.igSyncOnlineName) window.igSyncOnlineName(state.playerName);
+            saveState(); updateHeader(); renderView();
+            overlay.remove();
+            showToast('С возвращением!', `Вход выполнен как ${state.playerName}.`, 'green');
+          } else {
+            const emailVal = (overlay.querySelector('#auth-email-in')?.value || '').trim();
+            if (loginVal.length < 2) return showToast('Ошибка', 'Логин от 2 символов.', 'red');
+            if (!emailVal.includes('@') || emailVal.length < 5) return showToast('Ошибка', 'Введите корректный email.', 'red');
+            if (passVal.length < 4) return showToast('Ошибка', 'Пароль от 4 символов.', 'red');
+            state.account = { login: loginVal, email: emailVal, passHash: hashPass(passVal), registeredAt: Date.now() };
+            state.playerName = loginVal;
+            state.sessionActive = true;
+            localStorage.setItem('ig_mp_name', loginVal);
+            if (window.igSyncOnlineName) window.igSyncOnlineName(loginVal);
+            // Notify server for optional Gmail notification if SMTP env vars are configured on Render
+            try {
+              fetch('/api/register', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ login: loginVal, email: emailVal, registeredAt: Date.now() })
+              }).catch(() => {});
+            } catch (e) {}
+            saveState(); updateHeader(); renderView();
+            overlay.remove();
+            showToast('Аккаунт создан!', `Добро пожаловать, ${loginVal}!`, 'green');
+          }
+        };
+      };
+      renderAuth();
+      document.body.appendChild(overlay);
+    }
+
+  
+    // =========================================================================
+    // BLACK HOLES (10 levels, 100k * 100^(lvl-1) def, 2x size) + CLAN RALLIES + 4 RADIATIONS
+    // =========================================================================
+    const RAD_LABELS = {
+      production: 'Фарм (+100%)',
+      attack:     'Атака (+100%)',
+      defense:    'Защита (+100%)',
+      speed:      'Скорость (+300%)'
+    };
+    const RAD_KEYS = ['production', 'attack', 'defense', 'speed'];
+    const RAD_DURATION_MS = 60 * 60 * 1000; // 1 hour
+
+    function getBlackHoleDefense(level) {
+      const l = Math.max(1, Math.min(10, Math.floor(Number(level) || 1)));
+      return 100000 * Math.pow(100, l - 1);
+    }
+
+    function ensureRadiationState() {
+      if (!state.radiations) state.radiations = { production: 0, attack: 0, defense: 0, speed: 0 };
+      if (!state.activeRadiations) state.activeRadiations = { production: 0, attack: 0, defense: 0, speed: 0 };
+      if (!Array.isArray(state.bhRallies)) state.bhRallies = [];
+    }
+
+    function getActiveRadiationBuffs() {
+      ensureRadiationState();
+      const now = Date.now();
+      const res = { production: 0, attack: 0, defense: 0, speed: 0 };
+      RAD_KEYS.forEach(k => {
+        if ((state.activeRadiations[k] || 0) > now) res[k] = (k === 'speed') ? 300 : 100;
+      });
+      return res;
+    }
+
+    function activateRadiation(key) {
+      ensureRadiationState();
+      if (!RAD_KEYS.includes(key)) return;
+      if ((state.radiations[key] || 0) < 1) {
+        return showToast('Нет излучения', 'Выбейте излучение из чёрной дыры (шанс 30%).', 'red');
+      }
+      state.radiations[key] -= 1;
+      const now = Date.now();
+      const base = Math.max(now, state.activeRadiations[key] || 0);
+      state.activeRadiations[key] = base + RAD_DURATION_MS;
+      SoundFX.victory();
+      showToast('Излучение активировано!', `${RAD_LABELS[key]} активно на +1 час.`, 'violet');
+      saveState();
+      renderView({ force: true });
+    }
+
+    function ensureBlackHoles() {
+      if (!state || !Array.isArray(state.galaxyTargets)) return;
+      const existing = state.galaxyTargets.filter(t => t.isBlackHole);
+      if (existing.length >= 10) return;
+      const existingLvls = new Set(existing.map(t => t.level));
+      for (let lvl = 1; lvl <= 10; lvl++) {
+        if (existingLvls.has(lvl)) continue;
+        const g = ((lvl - 1) % (typeof GALAXY_COUNT !== 'undefined' ? GALAXY_COUNT : 10)) + 1;
+        const angle = Math.random() * Math.PI * 2;
+        const dist = 42 + Math.random() * 48;
+        state.galaxyTargets.push({
+          id: `bh_lvl_${lvl}`,
+          name: `🕳️ Чёрная дыра Ур.${lvl}`,
+          system: `Галактика ${g}`,
+          galaxyId: g,
+          level: lvl,
+          fleet: getBlackHoleDefense(lvl),
+          owner: 'blackhole',
+          ownerName: 'Чёрная дыра',
+          isCapital: false,
+          isBlackHole: true,
+          rewardScrap: 0,
+          angle, dist,
+          x: +(Math.cos(angle) * dist).toFixed(1),
+          y: 0,
+          z: +(Math.sin(angle) * dist).toFixed(1)
+        });
+      }
+      saveState();
+    }
+
+    function startBlackHoleRally(level, minutes, shipCount) {
+      ensureRadiationState();
+      const lvl = Math.max(1, Math.min(10, Number(level) || 1));
+      const mins = [10, 30, 60].includes(Number(minutes)) ? Number(minutes) : 10;
+      const cap = state.planets.find(p => p.isCapital) || state.planets[0];
+      const ships = Math.min(Math.floor(cap?.fleet || 0), Math.max(1, Math.floor(Number(shipCount) || 0)));
+      if (!cap || ships < 1) return showToast('Нет флота', 'Недостаточно кораблей на столице для сбора.', 'red');
+
+      cap.fleet -= ships;
+      const now = Date.now();
+      const rally = {
+        uid: uid('bh'),
+        level: lvl,
+        defense: getBlackHoleDefense(lvl),
+        creatorName: (state.account && state.account.login) || state.playerName || 'Император',
+        startsAt: now,
+        launchesAt: now + mins * 60 * 1000,
+        minutes: mins,
+        participants: [{ name: (state.account && state.account.login) || state.playerName || 'Император', ships, isMe: true }]
+      };
+      state.bhRallies.unshift(rally);
+      SoundFX.click();
+      showToast('Сбор на чёрную дыру создан!', `Ур.${lvl} • старт через ${mins} мин. • ${fmtNum(ships)} кор.`, 'violet');
+      saveState();
+      renderView({ force: true });
+    }
+
+    function resolveBlackHoleRally(rallyUid) {
+      ensureRadiationState();
+      const idx = state.bhRallies.findIndex(r => r.uid === rallyUid);
+      if (idx === -1) return;
+      const rally = state.bhRallies.splice(idx, 1)[0];
+      const totalShips = rally.participants.reduce((s, p) => s + (Number(p.ships) || 0), 0);
+      const atkMult = 1 + (getBonuses().attack || 0) / 100;
+      const atkPower = totalShips * atkMult;
+      const defPower = rally.defense;
+      const cap = state.planets.find(p => p.isCapital) || state.planets[0];
+
+      // Base 20% loss scaled by defense / attack ratio (tiny loss if attack >> defense)
+      const ratio = defPower / Math.max(1, atkPower);
+      const lossFrac = Math.min(0.85, Math.max(0.01, 0.20 * ratio));
+      const myPart = rally.participants.find(p => p.isMe);
+      const mySent = myPart ? myPart.ships : 0;
+
+      if (atkPower >= defPower) {
+        const losses = Math.min(mySent, Math.round(mySent * lossFrac));
+        let returnShips = Math.max(0, mySent - losses);
+
+        // 1% chance to double sent fleet!
+        const doubled = Math.random() < 0.01;
+        if (doubled) returnShips = mySent * 2;
+        if (cap) cap.fleet += returnShips;
+
+        // Guaranteed rewards for each participant
+        const cryReward = 200 + Math.floor(Math.random() * 101); // 200-300
+        const fragReward = 6 + Math.floor(Math.random() * 5);    // 6-10
+        state.crystals = (Number(state.crystals) || 0) + cryReward;
+        state.speedFragments = getSpeedFragments() + fragReward;
+
+        const drops = [`+${cryReward} крист.`, `+${fragReward} фрагм.`];
+
+        // 40% chance meteorite with pirate-table clothing drop
+        if (Math.random() < 0.40) {
+          const r = Math.random();
+          const dropRarity = r < 0.10 ? 'legendary' : (r < 0.50 ? 'rare' : 'common');
+          const item = rollItemOfRarity(dropRarity, `Чёрная дыра Ур.${rally.level}`);
+          state.inventory.unshift(item);
+          drops.push(`☄️ ${item.name} (${GAME_CONFIG.rarities[dropRarity].name})`);
+        }
+
+        // 30% chance Radiation (+100% for 1 hour)
+        if (Math.random() < 0.30) {
+          const rk = RAD_KEYS[Math.floor(Math.random() * RAD_KEYS.length)];
+          state.radiations[rk] = (state.radiations[rk] || 0) + 1;
+          drops.push(`☢️ Излучение: ${RAD_LABELS[rk]}`);
+        }
+
+        if (doubled) drops.push(`🎉 ×2 ФЛОТ (+${fmtNum(returnShips)} кор.)!`);
+        SoundFX.victory();
+        showToast(`Чёрная дыра Ур.${rally.level} побеждена!`, drops.join(' • '), 'green');
+        logEvent('victory', `🕳️ Победа над Чёрной дырой Ур.${rally.level}: ${drops.join(', ')}. Потери: ${fmtNum(losses)} кор.`);
+      } else {
+        const losses = Math.min(mySent, Math.round(mySent * Math.min(0.65, 0.20 * Math.min(3, ratio))));
+        const returnShips = Math.max(0, mySent - losses);
+        if (cap) cap.fleet += returnShips;
+        showToast(`Поражение у Чёрной дыры Ур.${rally.level}`, `Не хватило мощи. Потери: ${fmtNum(losses)} кор., вернулось ${fmtNum(returnShips)}.`, 'red');
+      }
+      saveState();
+      updateHeader();
+      if (currentTab === 'clans') renderView({ force: true });
+    }
+
+    function cancelBlackHoleRally(rallyUid) {
+      ensureRadiationState();
+      const idx = state.bhRallies.findIndex(r => r.uid === rallyUid);
+      if (idx === -1) return;
+      const rally = state.bhRallies.splice(idx, 1)[0];
+      const cap = state.planets.find(p => p.isCapital) || state.planets[0];
+      const myPart = rally.participants.find(p => p.isMe);
+      if (cap && myPart) cap.fleet += myPart.ships;
+      showToast('Сбор отменён', 'Флот возвращён на столицу.', 'cyan');
+      saveState();
+      renderView({ force: true });
+    }
+
+    function tickBlackHoleRallies() {
+      if (!state || !Array.isArray(state.bhRallies) || state.bhRallies.length === 0) return;
+      const now = Date.now();
+      const ready = state.bhRallies.filter(r => now >= r.launchesAt).map(r => r.uid);
+      ready.forEach(uidVal => resolveBlackHoleRally(uidVal));
+    }
+
+    function renderBlackHoleAndRadiationsPanel() {
+      ensureRadiationState();
+      const now = Date.now();
+      const cap = state.planets.find(p => p.isCapital) || state.planets[0];
+      const rallies = state.bhRallies || [];
+      return `
+        <div class="glass-panel rounded-2xl p-4 border border-purple-500/40 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-sm font-bold text-purple-300">🕳️ Клановая атака на Чёрные дыры (Ур. 1–10)</h3>
+            <span class="text-[10px] text-slate-300">Награда каждому: 200–300 крист., 6–10 фрагм., 40% метеорит, 30% излучение, 1% ×2 флот</span>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs">
+            <select id="bh-lvl-sel" class="rounded-xl bg-space-900 border border-purple-400/35 px-3 py-2 text-white">
+              ${[1,2,3,4,5,6,7,8,9,10].map(l => `<option value="${l}">Ур.${l} — защита ${fmtNum(getBlackHoleDefense(l))}</option>`).join('')}
+            </select>
+            <select id="bh-min-sel" class="rounded-xl bg-space-900 border border-purple-400/35 px-3 py-2 text-white">
+              <option value="10">Сбор: 10 минут</option>
+              <option value="30">Сбор: 30 минут</option>
+              <option value="60">Сбор: 60 минут</option>
+            </select>
+            <input id="bh-ships-in" type="number" min="1" placeholder="Корабли (макс. ${Math.floor(cap?.fleet || 0)})" value="${Math.max(1, Math.floor((cap?.fleet || 0) * 0.5))}" class="rounded-xl bg-space-900 border border-purple-400/35 px-3 py-2 text-white" />
+            <button id="btn-bh-create" type="button" class="rounded-xl py-2 px-3 font-bold bg-gradient-to-r from-purple-600 to-fuchsia-600 text-white hover:brightness-110">
+              Создать сбор
+            </button>
+          </div>
+
+          ${rallies.length > 0 ? `
+            <div class="space-y-2 pt-1">
+              ${rallies.map(r => {
+                const tot = r.participants.reduce((s, p) => s + (p.ships || 0), 0);
+                return `
+                  <div class="rounded-xl bg-purple-950/40 border border-purple-400/35 p-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div>
+                      <div class="font-bold text-white">🕳️ Чёрная дыра Ур.${r.level} (Защита: ${fmtNum(r.defense)})</div>
+                      <div class="text-[11px] text-purple-200">Флот сбора: <strong>${fmtNum(tot)}</strong> кор. • Участников: ${r.participants.length} • Автостарт через <span class="tabular-nums font-bold" data-countdown-end="${r.launchesAt}">${fmtDuration(Math.max(0, (r.launchesAt - now) / 1000))}</span></div>
+                    </div>
+                    <div class="flex gap-1.5">
+                      <button type="button" data-bh-launch="${r.uid}" class="px-3 py-1.5 rounded-lg bg-emerald-500/25 border border-emerald-400/50 text-emerald-200 font-bold hover:bg-emerald-500/40">Отправить флот</button>
+                      <button type="button" data-bh-cancel="${r.uid}" class="px-3 py-1.5 rounded-lg bg-rose-500/20 border border-rose-400/40 text-rose-200 font-bold hover:bg-rose-500/35">Отменить</button>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+          ` : `<p class="text-[11px] text-slate-400">Сейчас активных сборов на чёрные дыры нет.</p>`}
+        </div>
+
+        <div class="glass-panel rounded-2xl p-4 border border-amber-400/30 space-y-2.5">
+          <h3 class="text-sm font-bold text-amber-300">☢️ Личные излучения (на 1 час, суммируются с талантами)</h3>
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
+            ${RAD_KEYS.map(k => {
+              const cnt = state.radiations[k] || 0;
+              const activeUntil = state.activeRadiations[k] || 0;
+              const isAct = activeUntil > now;
+              return `
+                <div class="rounded-xl bg-space-900/75 border ${isAct ? 'border-emerald-400/60' : 'border-indigo-400/20'} p-2.5 space-y-1.5">
+                  <div class="font-bold text-white">${RAD_LABELS[k]}</div>
+                  <div class="text-[10px] text-slate-300">В наличии: <strong class="text-amber-300">${cnt} шт.</strong></div>
+                  ${isAct ? `<div class="text-[10px] text-emerald-300 font-bold">Активно: <span class="tabular-nums" data-countdown-end="${activeUntil}">${fmtDuration((activeUntil - now) / 1000)}</span></div>` : ''}
+                  <button type="button" data-activate-rad="${k}" class="w-full py-1.5 rounded-lg text-[10px] font-bold ${cnt > 0 ? 'bg-amber-500/25 border border-amber-400/50 text-amber-200 hover:bg-amber-500/40' : 'bg-slate-800/70 border border-slate-700 text-slate-500 cursor-not-allowed'}" ${cnt > 0 ? '' : 'disabled'}>Активировать (+1ч)</button>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+  
+    // =========================================================================
+    // PLANETARY SHIELD (3h/6h/12h/24h; cooldown = 2x duration AFTER shield ends)
+    // =========================================================================
+    const SHIELD_TIERS = [
+      { id: 's3',  hours: 3,  cdHours: 6,  cost: 100, label: 'Щит 3 ч.',  cdLabel: 'перезарядка 6 ч.' },
+      { id: 's6',  hours: 6,  cdHours: 12, cost: 200, label: 'Щит 6 ч.',  cdLabel: 'перезарядка 12 ч.' },
+      { id: 's12', hours: 12, cdHours: 24, cost: 400, label: 'Щит 12 ч.', cdLabel: 'перезарядка 24 ч.' },
+      { id: 's24', hours: 24, cdHours: 48, cost: 700, label: 'Щит 24 ч.', cdLabel: 'перезарядка 48 ч.' }
+    ];
+
+    function ensureShieldState() {
+      if (!state.shield) state.shield = { activeUntil: 0, activeId: null, cooldowns: {}, stock: {} };
+      if (!state.shield.cooldowns) state.shield.cooldowns = {};
+      if (!state.shield.stock) state.shield.stock = { s3: 0, s6: 0, s12: 0, s24: 0 };
+    }
+    function buyShield(tierId) {
+      ensureShieldState();
+      const tier = SHIELD_TIERS.find(t => t.id === tierId);
+      if (!tier) return;
+      if ((Number(state.crystals) || 0) < tier.cost) {
+        return showToast('Недостаточно кристаллов', `Нужно ${tier.cost} кристаллов для покупки ${tier.label}.`, 'red');
+      }
+      state.crystals -= tier.cost;
+      state.shield.stock[tier.id] = (Number(state.shield.stock[tier.id]) || 0) + 1;
+      SoundFX.loot();
+      showToast(`${tier.label} куплен!`, 'Щит добавлен в инвентарь. Включите его там, когда понадобится.', 'cyan');
+      saveState();
+      updateHeader();
+      renderView({ force: true });
+    }
+
+    function isPlayerShielded() {
+      ensureShieldState();
+      return (Number(state.shield.activeUntil) || 0) > Date.now();
+    }
+
+    function activateShield(tierId) {
+      ensureShieldState();
+      const now = Date.now();
+      if (isPlayerShielded()) {
+        return showToast('Щит уже активен', 'Дождитесь окончания текущего щита.', 'cyan');
+      }
+      const tier = SHIELD_TIERS.find(t => t.id === tierId);
+      if (!tier) return;
+      const cdEnd = Number(state.shield.cooldowns[tier.id]) || 0;
+      if (cdEnd > now) {
+        return showToast('Щит на перезарядке', `Будет доступен через ${fmtDuration((cdEnd - now) / 1000)}.`, 'red');
+      }
+      const stockCnt = Number(state.shield.stock[tier.id]) || 0;
+      if (stockCnt < 1) {
+        return showToast('Нет щита в инвентаре', `Купите ${tier.label} в магазине (${tier.cost} кристаллов).`, 'red');
+      }
+      state.shield.stock[tier.id] = stockCnt - 1;
+      const durMs = tier.hours * 60 * 60 * 1000;
+      const cdMs = tier.cdHours * 60 * 60 * 1000;
+      const endAt = now + durMs;
+      state.shield.activeUntil = endAt;
+      state.shield.activeId = tier.id;
+      // Cooldown starts AFTER shield ends (total lock = duration + cdDuration)
+      state.shield.cooldowns[tier.id] = endAt + cdMs;
+      SoundFX.victory();
+      showToast(`🛡️ ${tier.label} активирован!`, `Никто не может атаковать ваши планеты ${tier.hours} ч. Перезарядка после окончания: ${tier.cdHours} ч.`, 'cyan');
+      saveState();
+      renderView({ force: true });
+    }
+
+    function renderShieldPanel() {
+      ensureShieldState();
+      const now = Date.now();
+      const active = isPlayerShielded();
+      return `
+        <div class="glass-panel rounded-2xl p-4 border ${active ? 'border-sky-400/65' : 'border-indigo-400/25'} space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-sm font-bold text-white flex items-center gap-1.5">
+              <i data-lucide="shield-check" class="w-4 h-4 ${active ? 'text-sky-300' : 'text-slate-300'}"></i>
+              Защитный щит планет
+            </h3>
+            ${active
+              ? `<span class="text-xs font-bold text-sky-300">Активен: <span class="tabular-nums" data-countdown-end="${state.shield.activeUntil}">${fmtDuration((state.shield.activeUntil - now) / 1000)}</span></span>`
+              : `<span class="text-[11px] text-slate-400">Во время щита вас нельзя атаковать</span>`}
+          </div>
+          <div class="grid grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
+            ${SHIELD_TIERS.map(t => {
+              const cdEnd = Number(state.shield.cooldowns[t.id]) || 0;
+              const onCd = cdEnd > now && (!active || state.shield.activeId !== t.id);
+              const isThisActive = active && state.shield.activeId === t.id;
+              const disabled = active || onCd || (Number(state.shield.stock[t.id]) || 0) < 1;
+              return `
+                <button type="button" data-activate-shield="${t.id}" ${disabled ? 'disabled' : ''} class="rounded-xl p-2.5 text-left border transition ${
+                  isThisActive
+                    ? 'bg-sky-500/25 border-sky-400 text-sky-100'
+                    : (disabled
+                      ? 'bg-slate-900/70 border-slate-700/60 text-slate-500 cursor-not-allowed'
+                      : 'bg-space-900/80 border-cyan-400/35 hover:border-cyan-300 text-white')
+                }">
+                  <div class="font-bold flex items-center justify-between gap-1"><span>${t.label}</span><span class="text-[10px] text-sky-300">В наличии: ${Number(state.shield.stock[t.id]) || 0}</span></div>
+                  <div class="text-[10px] ${isThisActive ? 'text-sky-200' : 'text-slate-400'} mt-0.5">${isThisActive ? 'Сейчас защищает' : (onCd ? `КД: ${fmtDuration((cdEnd - now) / 1000)}` : t.cdLabel)}</div>
+                </button>
+              `;
+            }).join('')}
+          </div>
+        </div>
+      `;
+    }
+
   </script>
 
 <script src="/socket.io/socket.io.js"></script>
@@ -5527,12 +6514,12 @@
 
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'fixed bottom-20 lg:bottom-5 right-4 z-50 px-3.5 py-2 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-2xl border border-emerald-300/50 flex items-center gap-1.5';
+    btn.className = 'fixed bottom-28 lg:bottom-16 right-4 z-50 px-3.5 py-2 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-2xl border border-emerald-300/50 flex items-center gap-1.5';
     btn.innerHTML = '<span class="w-2 h-2 rounded-full bg-white animate-pulse"></span><span>Онлайн</span> <span id="mp-cnt" class="px-1.5 py-0.2 rounded-full bg-black/30">1</span>';
     document.body.appendChild(btn);
 
     const panel = document.createElement('div');
-    panel.className = 'hidden fixed bottom-32 lg:bottom-16 right-4 z-50 w-72 sm:w-80 max-w-[92vw] rounded-2xl bg-slate-950/95 border border-emerald-400/40 shadow-2xl backdrop-blur-md p-3 text-xs text-slate-200 space-y-2.5';
+    panel.className = 'hidden fixed bottom-40 lg:bottom-28 right-4 z-50 w-72 sm:w-80 max-w-[92vw] rounded-2xl bg-slate-950/95 border border-emerald-400/40 shadow-2xl backdrop-blur-md p-3 text-xs text-slate-200 space-y-2.5';
     panel.innerHTML =
       '<div class="flex items-center justify-between border-b border-slate-700/70 pb-1.5">' +
         '<span class="font-bold text-emerald-300">● Общий сервер (Игроки)</span>' +
