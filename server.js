@@ -1,0 +1,400 @@
+const express = require('express');
+const http = require('http');
+const { Server } = require('socket.io');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+const PORT = process.env.PORT || 3000;
+const SAVE_FILE = path.join(__dirname, 'save.json');
+
+const PROD_TABLE = {
+  1:  { scrap: 1,  fleet: 1  },
+  2:  { scrap: 3,  fleet: 2  },
+  3:  { scrap: 6,  fleet: 4  },
+  4:  { scrap: 10, fleet: 7  },
+  5:  { scrap: 16, fleet: 11 },
+  6:  { scrap: 22, fleet: 15 },
+  7:  { scrap: 30, fleet: 21 },
+  8:  { scrap: 37, fleet: 26 },
+  9:  { scrap: 44, fleet: 31 },
+  10: { scrap: 50, fleet: 35 }
+};
+
+function getLevelProduction(level) {
+  const l = Math.max(1, Math.floor(level || 1));
+  if (PROD_TABLE[l]) return PROD_TABLE[l];
+  const extra = l - 10;
+  return {
+    scrap: Math.round(50 + extra * 9 + Math.pow(extra, 1.35) * 2),
+    fleet: Math.round(35 + extra * 6 + Math.pow(extra, 1.32) * 1.4)
+  };
+}
+
+function getUpgradeCost(level) {
+  return Math.round(60 * Math.pow(1.62, Math.max(0, (level || 1) - 1)));
+}
+
+function getXpForNextLevel(level) {
+  return Math.round(100 * Math.pow(1.2, Math.max(0, (level || 1) - 1)));
+}
+
+function getLevelUpFleetReward(newLevel) {
+  if (newLevel <= 20) return Math.round(10 * Math.pow(1.7, Math.max(0, newLevel - 2)));
+  const at20 = 10 * Math.pow(1.7, 18);
+  return Math.round(at20 * Math.pow(1.4, newLevel - 20));
+}
+
+function calcPlanetRating(level) {
+  return 0.5 * Math.pow(1.5, Math.max(0, (level || 1) - 1));
+}
+
+function calcPlayerRating(player) {
+  const myPlanets = world.planets.filter(p => p.ownerId === player.id);
+  const onPlanets = myPlanets.reduce((s, p) => s + (p.fleet || 0), 0);
+  const inFlight = world.flights.filter(f => f.ownerId === player.id).reduce((s, f) => s + (f.ships || 0), 0);
+  const fleetPts = (onPlanets + inFlight) * 0.005;
+  const scrapPts = (player.totalScrapSpent || 0) * 0.002;
+  const planetPts = myPlanets.reduce((s, p) => s + calcPlanetRating(p.level), 0);
+  return +(fleetPts + scrapPts + planetPts).toFixed(2);
+}
+
+function getXpMult(attackerRating, defenderRating) {
+  if (defenderRating >= attackerRating * 2) return 2;
+  if (attackerRating >= defenderRating * 2) return 0;
+  return 1;
+}
+
+const PLANET_NAMES = [
+  'Ария', 'Лира', 'Норд', 'Вега', 'Кель', 'Орион', 'Сена', 'Мира',
+  'Небула', 'Крио', 'Игнис', 'Солис', 'Тарс', 'Зета', 'Альта', 'Драко',
+  'Нова', 'Корв', 'Фотон', 'Веста', 'Атлас', 'Цефей', 'Сириус', 'Капелла'
+];
+const PIRATE_NAMES = [
+  'Логово Корсаров', 'База Пиратов', 'Крейсер Рейдеров', 'Тайник Флибустьеров',
+  'Форт Контрабандистов', 'Убежище Чёрной Метки', 'Застава Разбойников'
+];
+
+function createFreshWorld() {
+  const planets = [];
+  for (let i = 0; i < 80; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const r = 10 + Math.sqrt(Math.random()) * 90;
+    const x = +(Math.cos(angle) * r).toFixed(1);
+    const y = +(Math.sin(angle) * r).toFixed(1);
+    const isPirate = i < 12;
+    const lvl = isPirate ? (1 + Math.floor(Math.random() * 6)) : (1 + Math.floor(Math.random() * 2));
+    const fleet = isPirate
+      ? Math.round(14 * Math.pow(1.45, lvl - 1) + Math.random() * 15)
+      : Math.round(6 + Math.random() * 18);
+    planets.push({
+      id: 'pl_' + (i + 1),
+      name: isPirate ? PIRATE_NAMES[i % PIRATE_NAMES.length] : PLANET_NAMES[i % PLANET_NAMES.length],
+      x, y,
+      level: lvl,
+      fleet,
+      ownerId: null,
+      ownerType: isPirate ? 'pirate' : 'neutral',
+      isCapital: false,
+      rewardScrap: Math.round(lvl * 75 + fleet * 2)
+    });
+  }
+  return { players: {}, planets, flights: [], chat: [], log: [] };
+}
+
+let world = createFreshWorld();
+if (fs.existsSync(SAVE_FILE)) {
+  try {
+    world = JSON.parse(fs.readFileSync(SAVE_FILE, 'utf8'));
+    console.log('Loaded save.json:', Object.keys(world.players).length, 'players');
+  } catch (err) {
+    console.warn('Could not load save.json, starting fresh:', err.message);
+  }
+}
+
+function saveWorld() {
+  try {
+    fs.writeFileSync(SAVE_FILE, JSON.stringify(world), 'utf8');
+  } catch (e) {
+    console.error('Save failed:', e.message);
+  }
+}
+
+function pushLog(text, type = 'info') {
+  world.log.unshift({ id: crypto.randomUUID(), time: Date.now(), text, type });
+  if (world.log.length > 60) world.log.length = 60;
+}
+
+function isPlanetUnderAttack(planetId) {
+  return world.flights.some(f => f.type === 'attack' && f.targetId === planetId);
+}
+
+function grantPlayerXp(player, shipsKilled) {
+  const gain = Math.max(0, Math.floor(shipsKilled || 0));
+  if (!gain) return;
+  player.xp = (player.xp || 0) + gain;
+  const capital = world.planets.find(p => p.ownerId === player.id && p.isCapital)
+    || world.planets.find(p => p.ownerId === player.id);
+  while (player.xp >= getXpForNextLevel(player.level)) {
+    player.xp -= getXpForNextLevel(player.level);
+    player.level += 1;
+    player.talentPoints = (player.talentPoints || 0) + 1;
+    const bonus = getLevelUpFleetReward(player.level);
+    if (capital) capital.fleet += bonus;
+    pushLog(`${player.name} достиг ${player.level} ур. (+${bonus} флота на столицу)!`, 'upgrade');
+  }
+}
+
+function getFlightDurationSec(from, to) {
+  const dist = Math.hypot((to.x || 0) - (from.x || 0), (to.y || 0) - (from.y || 0));
+  return Math.max(8, Math.min(180, Math.round(dist * 0.8 + 6)));
+}
+
+function respawnOnePirate() {
+  const neutral = world.planets.filter(p => p.ownerType === 'neutral' && !p.isCapital);
+  if (!neutral.length) return;
+  const t = neutral[Math.floor(Math.random() * neutral.length)];
+  const lvl = 1 + Math.floor(Math.random() * 6);
+  const fleet = Math.round(14 * Math.pow(1.45, lvl - 1) + Math.random() * 15);
+  t.ownerType = 'pirate';
+  t.ownerId = null;
+  t.name = PIRATE_NAMES[Math.floor(Math.random() * PIRATE_NAMES.length)];
+  t.level = lvl;
+  t.fleet = fleet;
+  t.rewardScrap = Math.round(lvl * 85 + fleet * 2);
+}
+
+// 1-second authoritative server tick
+setInterval(() => {
+  const now = Date.now();
+  // Production
+  for (const p of world.planets) {
+    if (p.ownerType === 'player' && p.ownerId && world.players[p.ownerId]) {
+      const pl = world.players[p.ownerId];
+      const prodMult = 1 + ((pl.talents?.production || 0) * 0.06);
+      const prod = getLevelProduction(p.level);
+      pl.scrap = (pl.scrap || 0) + prod.scrap * prodMult;
+      p.fleet = (p.fleet || 0) + prod.fleet * prodMult;
+    }
+  }
+  // Flights
+  const remaining = [];
+  for (const fl of world.flights) {
+    if (now < fl.arrivesAt) {
+      remaining.push(fl);
+      continue;
+    }
+    const attacker = world.players[fl.ownerId];
+    const target = world.planets.find(p => p.id === fl.targetId);
+    if (!attacker || !target) continue;
+
+    if (fl.type === 'transfer' && target.ownerId === attacker.id) {
+      target.fleet += fl.ships;
+      continue;
+    }
+    if (fl.type === 'attack') {
+      const atkMult = 1 + ((attacker.talents?.attack || 0) * 0.05);
+      const defOwner = target.ownerId ? world.players[target.ownerId] : null;
+      const defBonus = defOwner ? (1 + ((defOwner.talents?.defense || 0) * 0.05)) : 1;
+      const planetDefMult = 1 + (target.level - 1) * 0.12;
+      const atkPow = fl.ships * atkMult;
+      const defPow = target.fleet * planetDefMult * defBonus;
+      const atkRating = calcPlayerRating(attacker);
+      const defRating = defOwner ? calcPlayerRating(defOwner) : (target.fleet * 0.005 + calcPlanetRating(target.level));
+      const xpMult = getXpMult(atkRating, defRating);
+
+      if (atkPow > defPow) {
+        const lossFrac = Math.min(0.65, Math.pow(defPow / Math.max(1, atkPow), 1.35) * 0.65);
+        const losses = Math.min(fl.ships - 1, Math.round(fl.ships * lossFrac));
+        const surv = Math.max(1, fl.ships - losses);
+        const killed = Math.floor(target.fleet);
+        const lootMult = 1 + ((attacker.talents?.lootAttack || 0) * 0.08);
+        const lootScrap = Math.round((target.rewardScrap + target.fleet * 2.5) * lootMult);
+        attacker.scrap += lootScrap;
+        attacker.wins = (attacker.wins || 0) + 1;
+        grantPlayerXp(attacker, Math.round(killed * xpMult));
+
+        if (target.ownerType === 'pirate') {
+          const cry = Math.min(50, Math.max(8, Math.round(8 + target.level * 5 + Math.random() * 8)));
+          attacker.crystals = (attacker.crystals || 0) + cry;
+          pushLog(`☠️ ${attacker.name} разгромил пиратов (${target.name}): +${cry} крист., +${lootScrap} обл.`, 'loot');
+          setTimeout(respawnOnePirate, 5000);
+        } else {
+          pushLog(`⚔️ ${attacker.name} захватил ${target.name} (+${Math.round(killed * xpMult)} оп., +${lootScrap} обл.)`, 'victory');
+        }
+        target.ownerType = 'player';
+        target.ownerId = attacker.id;
+        target.isCapital = false;
+        target.fleet = surv;
+      } else {
+        // 20% dies, 80% immediately returns to attacker's capital
+        const losses = Math.min(fl.ships, Math.round(fl.ships * 0.20));
+        const surv = Math.max(0, fl.ships - losses);
+        const cap = world.planets.find(p => p.ownerId === attacker.id && p.isCapital)
+          || world.planets.find(p => p.ownerId === attacker.id);
+        if (cap) cap.fleet += surv;
+        if (defOwner) {
+          const defLootMult = 1 + ((defOwner.talents?.lootDefense || 0) * 0.08);
+          defOwner.scrap += Math.round(losses * 2.5 * defLootMult);
+          grantPlayerXp(defOwner, Math.round(losses * getXpMult(defRating, atkRating)));
+        }
+        pushLog(`🛡 ${target.name} отбил атаку ${attacker.name} (погибло 20%: ${losses} кор.)`, 'defeat');
+      }
+    }
+  }
+  world.flights = remaining;
+  broadcastState();
+}, 1000);
+
+setInterval(saveWorld, 15000);
+
+const app = express();
+app.use(express.static(path.join(__dirname, 'public')));
+const server = http.createServer(app);
+const io = new Server(server, { cors: { origin: '*' } });
+
+function publicSnapshot() {
+  const leaderboard = Object.values(world.players).map(pl => ({
+    id: pl.id,
+    name: pl.name,
+    level: pl.level,
+    planets: world.planets.filter(p => p.ownerId === pl.id).length,
+    fleet: Math.floor(world.planets.filter(p => p.ownerId === pl.id).reduce((s, p) => s + p.fleet, 0)),
+    rating: calcPlayerRating(pl),
+    wins: pl.wins || 0,
+    capitalId: (world.planets.find(p => p.ownerId === pl.id && p.isCapital) || {}).id || ''
+  })).sort((a, b) => b.rating - a.rating);
+
+  return {
+    now: Date.now(),
+    planets: world.planets.map(p => ({
+      id: p.id, name: p.name, x: p.x, y: p.y, level: p.level,
+      fleet: Math.floor(p.fleet), ownerId: p.ownerId, ownerType: p.ownerType,
+      ownerName: p.ownerId && world.players[p.ownerId] ? world.players[p.ownerId].name : (p.ownerType === 'pirate' ? 'Пираты' : 'Нейтральная'),
+      isCapital: p.isCapital,
+      underAttack: isPlanetUnderAttack(p.id),
+      upgradeCost: getUpgradeCost(p.level)
+    })),
+    flights: world.flights.map(f => ({
+      uid: f.uid, type: f.type, ownerId: f.ownerId, originId: f.originId,
+      targetId: f.targetId, ships: f.ships, arrivesAt: f.arrivesAt
+    })),
+    leaderboard,
+    chat: world.chat.slice(0, 30),
+    log: world.log.slice(0, 20)
+  };
+}
+
+function broadcastState() {
+  const snap = publicSnapshot();
+  for (const [sockId, sock] of io.sockets.sockets) {
+    const pid = sock.data.playerId;
+    const me = pid ? world.players[pid] : null;
+    // Hide rival-to-rival flights; only show own flights and attacks targeting own planets
+    const myPlanetIds = new Set(world.planets.filter(p => p.ownerId === pid).map(p => p.id));
+    const visibleFlights = snap.flights.filter(f => f.ownerId === pid || (f.type === 'attack' && myPlanetIds.has(f.targetId)));
+    sock.emit('state', { ...snap, flights: visibleFlights, me: me ? {
+      id: me.id, name: me.name, scrap: Math.floor(me.scrap), crystals: Math.floor(me.crystals || 0),
+      level: me.level, xp: Math.floor(me.xp || 0), xpNeed: getXpForNextLevel(me.level),
+      talentPoints: me.talentPoints || 0, talents: me.talents || {}
+    } : null });
+  }
+}
+
+io.on('connection', (socket) => {
+  socket.on('join', ({ name, token }) => {
+    const cleanName = String(name || '').trim().slice(0, 24);
+    if (!cleanName) return socket.emit('err', 'Введите никнейм.');
+    let player = token && world.players[token] ? world.players[token] : null;
+    if (!player) {
+      const id = crypto.randomUUID();
+      const neutral = world.planets.filter(p => p.ownerType === 'neutral' && !p.isCapital);
+      if (!neutral.length) return socket.emit('err', 'Нет свободных планет для старта.');
+      const cap = neutral[Math.floor(Math.random() * neutral.length)];
+      cap.ownerType = 'player';
+      cap.ownerId = id;
+      cap.isCapital = true;
+      cap.level = 1;
+      cap.fleet = 30;
+      player = {
+        id, name: cleanName, scrap: 150, crystals: 120, level: 1, xp: 0,
+        talentPoints: 0, wins: 0, totalScrapSpent: 0,
+        talents: { attack: 0, defense: 0, production: 0, speed: 0, lootAttack: 0, lootDefense: 0 }
+      };
+      world.players[id] = player;
+      pushLog(`🚀 Император ${cleanName} вступил в галактику (${cap.name})!`, 'info');
+      saveWorld();
+    } else {
+      player.name = cleanName;
+    }
+    socket.data.playerId = player.id;
+    socket.emit('joined', { token: player.id, name: player.name });
+    broadcastState();
+  });
+
+  socket.on('upgrade', ({ planetId }) => {
+    const pid = socket.data.playerId;
+    const pl = world.players[pid];
+    const p = world.planets.find(x => x.id === planetId && x.ownerId === pid);
+    if (!pl || !p) return;
+    if (isPlanetUnderAttack(p.id)) return socket.emit('err', 'Планета под атакой — улучшать нельзя.');
+    const cost = getUpgradeCost(p.level);
+    if (pl.scrap < cost) return socket.emit('err', `Нужно ${cost} обломков.`);
+    pl.scrap -= cost;
+    pl.totalScrapSpent = (pl.totalScrapSpent || 0) + cost;
+    p.level += 1;
+    broadcastState();
+  });
+
+  socket.on('dispatch', ({ originId, targetId, pct }) => {
+    const pid = socket.data.playerId;
+    const pl = world.players[pid];
+    const origin = world.planets.find(x => x.id === originId && x.ownerId === pid);
+    const target = world.planets.find(x => x.id === targetId);
+    if (!pl || !origin || !target || origin.id === target.id) return;
+    const isTransfer = target.ownerId === pid;
+    if (!isTransfer && target.isCapital) return socket.emit('err', 'Нельзя атаковать столицу.');
+    if (!isTransfer && target.ownerType === 'player' && target.ownerId && world.players[target.ownerId]) {
+      const defR = calcPlayerRating(world.players[target.ownerId]);
+      const atkR = calcPlayerRating(pl);
+      if (atkR >= defR * 3) return socket.emit('err', 'Игрок в 3+ раза слабее вас — защита новичка!');
+    }
+    const ratio = [20, 50, 75, 100].includes(Number(pct)) ? Number(pct) / 100 : 0.5;
+    const ships = Math.floor(origin.fleet * ratio);
+    if (ships < 1) return socket.emit('err', 'Недостаточно кораблей.');
+    origin.fleet -= ships;
+    const spdMult = 1 + ((pl.talents?.speed || 0) * 0.06);
+    const dur = Math.max(5, Math.round(getFlightDurationSec(origin, target) / spdMult));
+    world.flights.push({
+      uid: crypto.randomUUID(),
+      type: isTransfer ? 'transfer' : 'attack',
+      ownerId: pid,
+      originId: origin.id,
+      targetId: target.id,
+      ships,
+      arrivesAt: Date.now() + dur * 1000
+    });
+    broadcastState();
+  });
+
+  socket.on('talent', ({ id }) => {
+    const pl = world.players[socket.data.playerId];
+    if (!pl || (pl.talentPoints || 0) < 1) return;
+    const allowed = ['attack', 'defense', 'production', 'speed', 'lootAttack', 'lootDefense'];
+    if (!allowed.includes(id)) return;
+    pl.talentPoints -= 1;
+    pl.talents[id] = (pl.talents[id] || 0) + 1;
+    broadcastState();
+  });
+
+  socket.on('chat', ({ text }) => {
+    const pl = world.players[socket.data.playerId];
+    const clean = String(text || '').trim().slice(0, 180);
+    if (!pl || !clean) return;
+    world.chat.unshift({ time: Date.now(), name: pl.name, text: clean });
+    if (world.chat.length > 30) world.chat.length = 30;
+    broadcastState();
+  });
+});
+
+server.listen(PORT, () => console.log(`Император Галактик онлайн-сервер запущен: http://localhost:${PORT}`));
