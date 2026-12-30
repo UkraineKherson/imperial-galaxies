@@ -296,6 +296,7 @@
       initialState: {
         playerName: 'Император',
         createdAt: Date.now(),
+        shards: 0,
         scrap: 120,
         crystals: 200, // Demo balance for testing expeditions
         initialFleet: 25,
@@ -1390,9 +1391,85 @@
     }
     const RARITY_ITEM_BONUS = { common: 3, rare: 7, legendary: 15 };
     const RARITY_SET_BONUS = { common: 0, rare: 30, legendary: 75 };
+    const RARITY_SALVAGE_SHARDS = { common: 2, rare: 10, legendary: 25 };
+    const RARITY_UPGRADE_BASE_COST = { common: 200, rare: 500, legendary: 1000 };
+    function getShards() {
+      return Math.max(0, Math.floor(Number(state.shards) || 0));
+    }
+    function getItemUpgradeLevel(it) {
+      return Math.max(0, Math.floor(Number(it?.upgradeLevel) || 0));
+    }
+    function getItemUpgradeCost(it) {
+      const base = RARITY_UPGRADE_BASE_COST[it?.rarity] || 200;
+      return base * (getItemUpgradeLevel(it) + 1);
+    }
+    function getItemSalvageValue(it) {
+      return RARITY_SALVAGE_SHARDS[it?.rarity] || 2;
+    }
     function getItemBonus(it) {
       if (!it) return 0;
-      return RARITY_ITEM_BONUS[it.rarity] != null ? RARITY_ITEM_BONUS[it.rarity] : (Number(it.bonus) || 0);
+      const base = RARITY_ITEM_BONUS[it.rarity] != null ? RARITY_ITEM_BONUS[it.rarity] : (Number(it.bonus) || 0);
+      return base * (1 + getItemUpgradeLevel(it));
+    }
+    function salvageItem(itemId) {
+      const idx = state.inventory.findIndex(x => x.id === itemId);
+      if (idx === -1) return;
+      const it = state.inventory[idx];
+      if (isItemEquipped(it)) {
+        showToast('Нельзя разобрать', 'Сначала снимите эту вещь.', 'red');
+        return;
+      }
+      const gain = getItemSalvageValue(it);
+      state.inventory.splice(idx, 1);
+      state.shards = getShards() + gain;
+      SoundFX.click();
+      showToast('Разобрано в осколки', `${it.name} → +${gain} осколков`, 'gold');
+      saveState();
+      renderView();
+    }
+    function salvageAllUnequipped() {
+      const toSalvage = state.inventory.filter(it => !isItemEquipped(it));
+      if (toSalvage.length === 0) {
+        showToast('Нечего разбирать', 'Все вещи сейчас надеты.', 'cyan');
+        return;
+      }
+      const totalGain = toSalvage.reduce((s, it) => s + getItemSalvageValue(it), 0);
+      openModal(`
+        <h3 class="text-base font-bold text-white mb-2">Разобрать все ненужные вещи?</h3>
+        <p class="text-xs text-slate-300 mb-4">Будет уничтожено <strong class="text-white">${toSalvage.length}</strong> ненадетых предметов. Вы получите <strong class="text-amber-300">+${totalGain} осколков</strong>.</p>
+        <div class="flex gap-2">
+          <button id="btn-confirm-salvage-all" type="button" class="flex-1 py-2.5 rounded-xl text-xs font-bold bg-gradient-to-r from-amber-500 to-orange-500 text-space-950">Разобрать (+${totalGain})</button>
+          <button type="button" data-close-modal class="px-4 py-2.5 rounded-xl text-xs bg-slate-800 text-slate-300">Отмена</button>
+        </div>
+      `);
+      document.querySelectorAll('[data-close-modal]').forEach(b => b.addEventListener('click', closeModal));
+      document.getElementById('btn-confirm-salvage-all').addEventListener('click', () => {
+        const keep = state.inventory.filter(it => isItemEquipped(it));
+        state.inventory = keep;
+        state.shards = getShards() + totalGain;
+        SoundFX.victory();
+        showToast('Утилизация завершена', `Получено +${totalGain} осколков!`, 'green');
+        closeModal();
+        saveState();
+        renderView();
+      });
+    }
+    function upgradeClothingItem(itemId) {
+      const it = state.inventory.find(x => x.id === itemId);
+      if (!it) return;
+      const cost = getItemUpgradeCost(it);
+      const curShards = getShards();
+      if (curShards < cost) {
+        showToast('Недостаточно осколков', `Нужно ${fmtNum(cost)} осколков (у вас ${fmtNum(curShards)}).`, 'red');
+        return;
+      }
+      state.shards = curShards - cost;
+      it.upgradeLevel = getItemUpgradeLevel(it) + 1;
+      SoundFX.upgrade();
+      const step = RARITY_ITEM_BONUS[it.rarity] || 3;
+      showToast('Одежда улучшена!', `${it.name} → Ур.+${it.upgradeLevel} (+${step}% к бонусу)`, 'green');
+      saveState();
+      renderView();
     }
     function getCategoryEquipDetails(cat) {
       const list = getEquippedItems(cat);
@@ -3450,10 +3527,6 @@
             <!-- Top Floating Bar -->
             <div class="absolute top-3 left-3 right-3 flex flex-wrap items-start justify-between gap-2 pointer-events-none z-20">
               <div class="flex flex-wrap items-center gap-1.5 pointer-events-auto">
-                <button type="button" id="btn-g3d-exit" class="px-3 py-1.5 rounded-xl bg-space-950/88 hover:bg-space-850 border border-indigo-400/40 text-xs font-bold text-white backdrop-blur-md flex items-center gap-1.5 shadow-lg transition" title="Выйти из полноэкранной галактики (Esc)">
-                  <i data-lucide="arrow-left" class="w-4 h-4 text-cyan-300"></i>
-                  <span>Назад</span>
-                </button>
                 <div class="px-3 py-1.5 rounded-xl bg-space-950/80 border border-cyan-400/25 text-[11px] text-cyan-100 backdrop-blur-md flex items-center gap-2 shadow-lg">
                   <span class="font-bold text-white">Галактика</span>
                   <span class="text-slate-400 hidden sm:inline">· ${GALAXY_COUNT} гал. (${allNodes.length} планет)</span>
@@ -3479,9 +3552,6 @@
                 </button>
                 <button type="button" id="btn-g3d-reset" class="px-2.5 py-1.5 rounded-xl bg-space-950/85 hover:bg-space-850 border border-indigo-400/30 text-[11px] font-semibold text-slate-200 backdrop-blur-md flex items-center gap-1 shadow-lg" title="Центрировать камеру">
                   <i data-lucide="rotate-ccw" class="w-3.5 h-3.5 text-cyan-300"></i><span class="hidden sm:inline">Центр</span>
-                </button>
-                <button type="button" id="btn-g3d-reroll" class="px-2.5 py-1.5 rounded-xl bg-space-950/85 hover:bg-space-850 border border-indigo-400/30 text-[11px] font-semibold text-slate-200 backdrop-blur-md flex items-center gap-1 shadow-lg" title="Пересоздать планеты острова">
-                  <i data-lucide="shuffle" class="w-3.5 h-3.5 text-amber-300"></i><span class="hidden sm:inline">Новый остров</span>
                 </button>
                 <button type="button" id="btn-g3d-list-toggle" class="px-2.5 py-1.5 rounded-xl bg-space-950/85 hover:bg-space-850 border border-indigo-400/35 text-[11px] font-bold text-white backdrop-blur-md flex items-center gap-1 shadow-lg" title="Список целей">
                   <i data-lucide="list" class="w-3.5 h-3.5 text-amber-300"></i><span class="hidden sm:inline">Список</span>
@@ -3540,7 +3610,7 @@
 
             <!-- Floating Bottom Selected Planet Action Panel -->
             ${sel ? `
-              <div class="absolute bottom-3 left-3 right-3 sm:right-auto sm:max-w-3xl z-20 glass-panel rounded-2xl p-3 sm:p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border ${selStyle.border} shadow-2xl">
+              <div class="absolute bottom-16 left-3 right-3 sm:right-auto sm:max-w-xl z-20 glass-panel rounded-2xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border ${selStyle.border} shadow-2xl">
                 <div class="flex items-center gap-3 min-w-0">
                   <div class="planet-sphere w-11 h-11 sm:w-12 sm:h-12 shrink-0 shadow-lg border border-white/20" style="background: ${selStyle.sphere};"></div>
                   <div class="min-w-0">
@@ -3581,6 +3651,18 @@
                 </div>
               </div>
             ` : ''}
+
+            <!-- Bottom-Center Main Planet / Profile Dock -->
+            <div class="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 pointer-events-auto">
+              <button type="button" id="btn-g3d-home-dock" class="px-4 py-2.5 rounded-2xl bg-gradient-to-r from-cyan-500/90 to-blue-600/90 hover:brightness-110 text-white text-xs font-extrabold shadow-2xl border border-cyan-300/60 backdrop-blur-md flex items-center gap-2 whitespace-nowrap">
+                <i data-lucide="globe" class="w-4 h-4"></i>
+                <span>${(state.planets.find(p => p.isCapital) || state.planets[0])?.name || 'Главная'} • Профиль</span>
+              </button>
+              <button type="button" id="btn-g3d-inv-dock" class="px-3 py-2.5 rounded-2xl bg-space-950/90 hover:bg-space-850 text-amber-200 text-xs font-bold shadow-2xl border border-amber-400/45 backdrop-blur-md flex items-center gap-1.5 whitespace-nowrap">
+                <i data-lucide="shield" class="w-4 h-4 text-amber-300"></i>
+                <span class="hidden sm:inline">Одежда</span>
+              </button>
+            </div>
 
             <!-- Compact Legend (Desktop) -->
             <div class="hidden xl:flex absolute bottom-3 right-3 z-20 glass-panel rounded-xl px-3 py-2 flex-wrap items-center gap-2.5 text-[10px] border border-indigo-400/20 shadow-lg pointer-events-none">
@@ -4090,13 +4172,24 @@
 
     function bindGalaxy() {
       initGalaxy3D();
-      const exitBtn = document.getElementById('btn-g3d-exit');
-      if (exitBtn) {
-        exitBtn.addEventListener('click', () => {
+      const homeDock = document.getElementById('btn-g3d-home-dock');
+      if (homeDock) {
+        homeDock.addEventListener('click', () => {
           SoundFX.click();
           galaxyListDrawerOpen = false;
           galaxyAttackMode = false;
-          currentTab = lastNonGalaxyTab || 'home';
+          currentTab = 'profile';
+          renderNav();
+          renderView();
+        });
+      }
+      const invDock = document.getElementById('btn-g3d-inv-dock');
+      if (invDock) {
+        invDock.addEventListener('click', () => {
+          SoundFX.click();
+          galaxyListDrawerOpen = false;
+          galaxyAttackMode = false;
+          currentTab = 'inventory';
           renderNav();
           renderView();
         });
@@ -4305,6 +4398,12 @@
               <p class="text-xs text-slate-400">По 5 слотов на каждую категорию (всего до 20 предметов одновременно).</p>
             </div>
             <div class="flex flex-wrap gap-2">
+              <div class="px-3 py-2 rounded-xl bg-amber-500/15 border border-amber-400/40 text-xs font-bold text-amber-200 flex items-center gap-1.5">
+                <i data-lucide="sparkles" class="w-3.5 h-3.5 text-amber-300"></i> Осколки: <span class="text-white tabular-nums">${fmtNum(getShards())}</span>
+              </div>
+              <button type="button" id="btn-salvage-all" class="px-3 py-2 rounded-xl text-xs font-bold bg-rose-500/20 hover:bg-rose-500/35 border border-rose-400/45 text-rose-200">
+                Разобрать лишние
+              </button>
               <button type="button" id="btn-equip-best" class="px-3.5 py-2 rounded-xl text-xs font-bold bg-gradient-to-r from-amber-500 to-yellow-400 text-space-950 shadow-lg hover:brightness-110">
                 ★ Одеть самое лучшее
               </button>
@@ -4333,9 +4432,15 @@
                       const eq = eqList[slotIdx];
                       if (!eq) return `<div class="rounded-lg bg-space-900/50 border border-dashed border-slate-700/70 px-2 py-1 text-[10px] text-slate-500">Слот ${slotIdx + 1}: пусто</div>`;
                       const r = GAME_CONFIG.rarities[eq.rarity];
+                      const ulvl = getItemUpgradeLevel(eq);
+                      const ucost = getItemUpgradeCost(eq);
+                      const canUp = getShards() >= ucost;
                       return `<div class="rounded-lg bg-black/35 border border-white/10 px-2 py-1 flex items-center justify-between gap-1 text-[10px]">
-                        <span class="truncate cursor-pointer ${r.color} font-semibold" data-inspect-item="${eq.id}">${eq.name} (+${getItemBonus(eq)}%)</span>
-                        <button type="button" data-unequip="${cat.id}" data-unequip-id="${eq.id}" class="text-slate-400 hover:text-white shrink-0">✕</button>
+                        <span class="truncate cursor-pointer ${r.color} font-semibold" data-inspect-item="${eq.id}">${eq.name}${ulvl > 0 ? ` +${ulvl}` : ''} (+${getItemBonus(eq)}%)</span>
+                        <div class="flex items-center gap-1 shrink-0">
+                          <button type="button" data-upgrade-item="${eq.id}" title="Улучшить за ${ucost} осколков (+${RARITY_ITEM_BONUS[eq.rarity]}%)" class="px-1.5 py-0.5 rounded ${canUp ? 'bg-amber-500/30 text-amber-200 border border-amber-400/50 hover:bg-amber-500/45' : 'bg-slate-800/70 text-slate-500 border border-slate-700/60'} font-bold">↑${fmtNum(ucost)}</button>
+                          <button type="button" data-unequip="${cat.id}" data-unequip-id="${eq.id}" class="text-slate-400 hover:text-white">✕</button>
+                        </div>
                       </div>`;
                     }).join('')}
                   </div>
@@ -4416,16 +4521,18 @@
                           <span class="text-[10px] font-semibold px-1.5 py-0.5 rounded-full border ${r.badge}">${r.name}</span>
                           ${isEq ? `<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-cyan-500/25 text-cyan-200 border border-cyan-400/40">Надето</span>` : ''}
                         </div>
-                        <h4 class="text-sm font-bold text-white mt-1 truncate">${it.name}</h4>
-                        <div class="text-xs text-slate-300 mt-0.5">${c.short}: <strong class="text-white">+${it.bonus}%</strong></div>
+                        <h4 class="text-sm font-bold text-white mt-1 truncate">${it.name}${getItemUpgradeLevel(it) > 0 ? ` <span class="text-amber-300">Ур.+${getItemUpgradeLevel(it)}</span>` : ''}</h4>
+                        <div class="text-xs text-slate-300 mt-0.5">${c.short}: <strong class="text-white">+${getItemBonus(it)}%</strong> <span class="text-[10px] text-amber-300/90">(↑ ${fmtNum(getItemUpgradeCost(it))} оск.)</span></div>
                       </div>
                     </div>
-                    <div class="flex gap-2">
+                    <div class="flex gap-1.5">
                       ${isEq
-                        ? `<button type="button" data-unequip="${it.category}" data-unequip-id="${it.id}" class="flex-1 py-2 rounded-xl text-xs font-bold bg-slate-800/80 border border-slate-600/50 text-slate-200 hover:bg-slate-700">Снять</button>`
-                        : `<button type="button" data-equip="${it.id}" class="flex-1 py-2 rounded-xl text-xs font-bold bg-cyan-500/25 border border-cyan-400/40 text-cyan-100 hover:bg-cyan-500/40">Надеть</button>`
+                        ? `<button type="button" data-upgrade-item="${it.id}" class="flex-1 py-2 rounded-xl text-xs font-bold ${getShards() >= getItemUpgradeCost(it) ? 'bg-amber-500/25 border border-amber-400/50 text-amber-200 hover:bg-amber-500/40' : 'bg-slate-800/70 border border-slate-700 text-slate-500'}">↑ Улучшить (${fmtNum(getItemUpgradeCost(it))})</button>
+                           <button type="button" data-unequip="${it.category}" data-unequip-id="${it.id}" class="px-3 py-2 rounded-xl text-xs font-bold bg-slate-800/80 border border-slate-600/50 text-slate-200 hover:bg-slate-700">Снять</button>`
+                        : `<button type="button" data-equip="${it.id}" class="flex-1 py-2 rounded-xl text-xs font-bold bg-cyan-500/25 border border-cyan-400/40 text-cyan-100 hover:bg-cyan-500/40">Надеть</button>
+                           <button type="button" data-salvage-item="${it.id}" class="px-3 py-2 rounded-xl text-xs font-bold bg-rose-500/20 border border-rose-400/40 text-rose-200 hover:bg-rose-500/35" title="Разобрать в осколки">+${getItemSalvageValue(it)} оск.</button>`
                       }
-                      <button type="button" data-inspect-item="${it.id}" class="px-3 py-2 rounded-xl text-xs bg-black/30 border border-white/10 text-slate-300 hover:text-white">Инфо</button>
+                      <button type="button" data-inspect-item="${it.id}" class="px-2.5 py-2 rounded-xl text-xs bg-black/30 border border-white/10 text-slate-300 hover:text-white">Инфо</button>
                     </div>
                   </div>
                 `;
@@ -4445,6 +4552,10 @@
       document.querySelectorAll('[data-equip]').forEach(b => b.addEventListener('click', () => equipItem(b.dataset.equip)));
       const bestBtn = document.getElementById('btn-equip-best');
       if (bestBtn) bestBtn.addEventListener('click', () => equipBestAll());
+      const salvAllBtn = document.getElementById('btn-salvage-all');
+      if (salvAllBtn) salvAllBtn.addEventListener('click', () => salvageAllUnequipped());
+      document.querySelectorAll('[data-salvage-item]').forEach(b => b.addEventListener('click', () => salvageItem(b.dataset.salvageItem)));
+      document.querySelectorAll('[data-upgrade-item]').forEach(b => b.addEventListener('click', () => upgradeClothingItem(b.dataset.upgradeItem)));
       document.querySelectorAll('[data-unequip]').forEach(b => b.addEventListener('click', () => unequipCategory(b.dataset.unequip, b.dataset.unequipId || null)));
       document.querySelectorAll('[data-inspect-item]').forEach(b => b.addEventListener('click', () => openItemModal(b.dataset.inspectItem)));
       document.querySelectorAll('[data-inv-cat]').forEach(b => b.addEventListener('click', () => {
@@ -4605,6 +4716,42 @@
               </button>
               <p class="text-[10px] text-slate-500">Локальное сохранение профиля в браузере (пароль хэшируется и не хранится в открытом виде).</p>
             `}
+          </div>
+
+          <div class="glass-panel rounded-2xl p-4 border border-cyan-400/30 space-y-3">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <h3 class="text-sm font-bold text-white flex items-center gap-1.5">
+                <i data-lucide="percent" class="w-4 h-4 text-cyan-300"></i>
+                Полная статистика бонусов (%)
+              </h3>
+              <span class="text-xs text-amber-300 font-bold">Осколки одежды: ${fmtNum(getShards())}</span>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+              ${Object.values(GAME_CONFIG.categories).map(cat => {
+                const det = getCategoryEquipDetails(cat.id);
+                return `
+                  <div class="rounded-xl bg-space-900/75 border border-indigo-400/20 p-3 space-y-1">
+                    <div class="flex items-center justify-between">
+                      <span class="font-bold ${cat.color}">${cat.name}</span>
+                      <span class="text-base font-extrabold text-white">+${det.finalTotal}%</span>
+                    </div>
+                    <div class="text-[10px] text-slate-300 flex justify-between"><span>Одежда (${det.list.length}/5):</span><strong class="text-white">+${det.itemsBonus}%</strong></div>
+                    <div class="text-[10px] text-slate-300 flex justify-between"><span>Сет цвета:</span><strong class="${det.setBonus === 75 ? 'text-red-300' : (det.setBonus === 30 ? 'text-emerald-300' : 'text-slate-400')}">+${det.setBonus}%</strong></div>
+                    <div class="text-[10px] text-cyan-200 flex justify-between"><span>Талант:</span><strong>+${det.talentPct}% (×${det.talentMult.toFixed(2)})</strong></div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+            <div class="grid grid-cols-2 gap-2 text-xs pt-1 border-t border-indigo-400/15">
+              <div class="flex justify-between rounded-lg bg-space-900/50 px-3 py-1.5">
+                <span class="text-slate-300">Трофей в атаке (талант):</span>
+                <strong class="text-amber-300">+${bonuses.lootAttack || 0}%</strong>
+              </div>
+              <div class="flex justify-between rounded-lg bg-space-900/50 px-3 py-1.5">
+                <span class="text-slate-300">Трофей в защите (талант):</span>
+                <strong class="text-emerald-300">+${bonuses.lootDefense || 0}%</strong>
+              </div>
+            </div>
           </div>
 
           <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
