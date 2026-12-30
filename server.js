@@ -42,7 +42,9 @@ function getXpForNextLevel(level) {
 function getLevelUpFleetReward(newLevel) {
   if (newLevel <= 20) return Math.round(10 * Math.pow(1.7, Math.max(0, newLevel - 2)));
   const at20 = 10 * Math.pow(1.7, 18);
-  return Math.round(at20 * Math.pow(1.4, newLevel - 20));
+  if (newLevel <= 40) return Math.round(at20 * Math.pow(1.4, newLevel - 20));
+  const at40 = at20 * Math.pow(1.4, 20);
+  return Math.round(at40 * Math.pow(1.2, newLevel - 40));
 }
 
 function calcPlanetRating(level) {
@@ -262,6 +264,7 @@ function publicSnapshot() {
     fleet: Math.floor(world.planets.filter(p => p.ownerId === pl.id).reduce((s, p) => s + p.fleet, 0)),
     rating: calcPlayerRating(pl),
     wins: pl.wins || 0,
+    createdAt: pl.createdAt || null,
     capitalId: (world.planets.find(p => p.ownerId === pl.id && p.isCapital) || {}).id || ''
   })).sort((a, b) => b.rating - a.rating);
 
@@ -302,7 +305,7 @@ function broadcastState() {
 }
 
 io.on('connection', (socket) => {
-  socket.on('join', ({ name, token }) => {
+  socket.on('join', ({ name, token, createdAt }) => {
     const cleanName = String(name || '').trim().slice(0, 24);
     if (!cleanName) return socket.emit('err', 'Введите никнейм.');
     let player = token && world.players[token] ? world.players[token] : null;
@@ -319,6 +322,7 @@ io.on('connection', (socket) => {
       player = {
         id, name: cleanName, scrap: 150, crystals: 120, level: 1, xp: 0,
         talentPoints: 0, wins: 0, totalScrapSpent: 0,
+        createdAt: Date.now(),
         talents: { attack: 0, defense: 0, production: 0, speed: 0, lootAttack: 0, lootDefense: 0 }
       };
       world.players[id] = player;
@@ -326,6 +330,8 @@ io.on('connection', (socket) => {
       saveWorld();
     } else {
       player.name = cleanName;
+      if (!player.createdAt && createdAt) player.createdAt = Number(createdAt) || Date.now();
+      if (!player.createdAt) player.createdAt = Date.now();
     }
     socket.data.playerId = player.id;
     socket.emit('joined', { token: player.id, name: player.name });
@@ -391,7 +397,7 @@ io.on('connection', (socket) => {
     const pl = world.players[socket.data.playerId];
     const clean = String(text || '').trim().slice(0, 180);
     if (!pl || !clean) return;
-    world.chat.unshift({ time: Date.now(), name: pl.name, text: clean });
+    world.chat.unshift({ time: Date.now(), playerId: pl.id, name: pl.name, text: clean });
     if (world.chat.length > 30) world.chat.length = 30;
     broadcastState();
   });
