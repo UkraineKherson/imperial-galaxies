@@ -1801,6 +1801,14 @@
       content.innerHTML = html;
       overlay.classList.remove('hidden');
       overlay.classList.add('flex');
+      // Restore registration input drafts if staying on profile tab
+      if (currentTab === 'profile' && prevTab === 'profile') {
+        ['reg-login', 'reg-email', 'reg-pass'].forEach(id => {
+          const el = document.getElementById(id);
+          if (el && regSnapshot[id] != null && regSnapshot[id] !== '') el.value = regSnapshot[id];
+        });
+      }
+      renderView._lastTab = currentTab;
       refreshIcons();
     }
     function closeModal() {
@@ -2795,7 +2803,30 @@
     // =========================================================================
     // 7. VIEW RENDERERS (All 9 Sections)
     // =========================================================================
-    function renderView() {
+    function isUserTypingInMain() {
+      const ae = document.activeElement;
+      if (!ae) return false;
+      const main = document.getElementById('main-content');
+      if (!main || !main.contains(ae)) return false;
+      const tag = (ae.tagName || '').toUpperCase();
+      if (tag === 'TEXTAREA') return true;
+      if (tag === 'INPUT') {
+        const t = (ae.type || 'text').toLowerCase();
+        return !['button', 'submit', 'checkbox', 'radio', 'range'].includes(t);
+      }
+      return false;
+    }
+
+    function renderView(opts) {
+      const force = opts && opts.force === true;
+      if (!force && isUserTypingInMain()) return;
+      // Snapshot registration inputs so values survive any forced re-render
+      const regSnapshot = {};
+      ['reg-login', 'reg-email', 'reg-pass'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) regSnapshot[id] = el.value;
+      });
+      const prevTab = renderView._lastTab;
       if (currentTab !== 'galaxy') {
         lastNonGalaxyTab = currentTab;
         disposeGalaxy3D();
@@ -4667,9 +4698,21 @@
     }
 
     // --- 7. PROFILE ---
+    function getMyRatingRank() {
+      const myRating = getPlayerRating();
+      const allRatings = [
+        ...state.bots.map(b => getBotRating(b)),
+        myRating
+      ].sort((a, b) => b - a);
+      return allRatings.indexOf(myRating) + 1;
+    }
+
     function viewProfile() {
       const rates = getTotalRates();
       const bonuses = getBonuses();
+      const myRating = getPlayerRating();
+      const myRank = getMyRatingRank();
+      const totalPlayers = state.bots.length + 1;
       return `
         <div class="space-y-4">
           <div class="glass-panel-cyan rounded-3xl p-5 flex flex-wrap items-center justify-between gap-4">
@@ -4680,7 +4723,7 @@
               <div>
                 <h2 class="text-2xl font-extrabold text-white">${state.playerName}</h2>
                 <p class="text-[11px] text-cyan-300/90 mt-0.5">Дата создания аккаунта: <strong>${fmtAccountDate((state.account && state.account.registeredAt) || state.createdAt)}</strong></p>
-                <p class="text-xs text-cyan-300">Уровень Императора: ${state.emperorLevel} (опыт: ${fmtNum(state.emperorXp)}/${fmtNum(getXpForNextLevel(state.emperorLevel))}) • Мощь: ${fmtNum(getEmpirePower())}</p>
+                <p class="text-xs text-cyan-300">Уровень Императора: <strong>${state.emperorLevel}</strong> (опыт: ${fmtNum(state.emperorXp)}/${fmtNum(getXpForNextLevel(state.emperorLevel))}) • Рейтинг: <strong class="text-amber-300">${myRating.toFixed(2)}</strong> • Место: <strong class="text-emerald-300">#${myRank} из ${totalPlayers}</strong></p>
                 <p class="text-[11px] text-slate-400 mt-0.5">Регистрация: ${fmtDate(state.createdAt)}</p>
               </div>
             </div>
@@ -5326,7 +5369,7 @@
       const levelVal = isMe ? state.emperorLevel : (info.level || 1);
       const planetsVal = isMe ? state.planets.length : (info.planets ?? '—');
       const fleetVal = isMe ? getTotalFleet() : (info.fleet ?? '—');
-      const ratingVal = isMe ? calcPlayerRating() : (info.rating != null ? Number(info.rating).toFixed(2) : '—');
+      const ratingVal = isMe ? getPlayerRating().toFixed(2) : (info.rating != null ? Number(info.rating).toFixed(2) : '—');
       const winsVal = isMe ? (state.stats?.wins || 0) : (info.wins ?? 0);
       const createdTs = isMe
         ? ((state.account && state.account.registeredAt) || state.createdAt || null)
@@ -5431,6 +5474,9 @@
     let onlineChat = [];
     let myOnlineId = null;
     let open = false;
+    let autoTrans = localStorage.getItem('ig_chat_autotrans') !== '0'; // default ON
+    const transCache = new Map();
+    const transInflight = new Set();
 
     const esc = (s) => String(s == null ? '' : s)
       .replace(/&/g, '&amp;')
@@ -5445,6 +5491,38 @@
         if (state.playerName) return state.playerName;
       }
       return localStorage.getItem('ig_mp_name') || 'Император';
+    };
+
+    const getMyLevel = () => (typeof state !== 'undefined' && state.emperorLevel) ? state.emperorLevel : 1;
+
+    const needsRuTranslation = (txt) => {
+      const s = String(txt || '').trim();
+      if (s.length < 2) return false;
+      const cyr = (s.match(/[А-Яа-яЁёІіЇїЄє]/g) || []).length;
+      const letters = (s.match(/[A-Za-z\u00C0-\u024F\u0400-\u04FF\u0600-\u06FF\u4E00-\u9FFF\u3040-\u30FF\uAC00-\uD7AF]/g) || []).length;
+      if (letters === 0) return false;
+      return cyr / letters < 0.5;
+    };
+
+    const fetchTranslation = (txt) => {
+      if (!txt || transCache.has(txt) || transInflight.has(txt) || !needsRuTranslation(txt)) return;
+      transInflight.add(txt);
+      const url = 'https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=ru&dt=t&q=' + encodeURIComponent(txt);
+      fetch(url)
+        .then(r => r.ok ? r.json() : null)
+        .then(data => {
+          transInflight.delete(txt);
+          if (Array.isArray(data) && Array.isArray(data[0])) {
+            const tr = data[0].map(part => (part && part[0]) ? part[0] : '').join('').trim();
+            if (tr && tr.toLowerCase() !== txt.toLowerCase()) {
+              transCache.set(txt, tr);
+              renderChat();
+            } else {
+              transCache.set(txt, null);
+            }
+          }
+        })
+        .catch(() => { transInflight.delete(txt); });
     };
 
     const btn = document.createElement('button');
@@ -5463,7 +5541,16 @@
       '<div class="text-[10px] text-slate-400">Нажмите на игрока или ник в чате, чтобы открыть его главную страницу.</div>' +
       '<div id="mp-players" class="space-y-1 max-h-28 overflow-y-auto text-[11px]"></div>' +
       '<div class="border-t border-slate-700/70 pt-1.5">' +
-        '<div class="font-semibold text-cyan-300 mb-1">Чат с друзьями</div>' +
+        '<div class="flex items-center justify-between gap-2 mb-1.5">' +
+          '<div class="font-semibold text-cyan-300">Чат с друзьями</div>' +
+          '<label class="flex items-center gap-1.5 cursor-pointer select-none text-[10px] text-slate-300" title="Автоматический перевод сообщений на русский">' +
+            '<span>Автоперевод</span>' +
+            '<input id="mp-autotrans-chk" type="checkbox" ' + (autoTrans ? 'checked' : '') + ' class="sr-only" />' +
+            '<span id="mp-autotrans-track" class="relative inline-flex w-8 h-4 rounded-full transition ' + (autoTrans ? 'bg-emerald-500' : 'bg-slate-700') + '">' +
+              '<span id="mp-autotrans-knob" class="inline-block w-3 h-3 rounded-full bg-white shadow transform transition mt-0.5 ' + (autoTrans ? 'translate-x-4' : 'translate-x-0.5') + '"></span>' +
+            '</span>' +
+          '</label>' +
+        '</div>' +
         '<div id="mp-chat" class="space-y-1 max-h-32 overflow-y-auto text-[11px] mb-1.5"></div>' +
         '<div class="flex gap-1">' +
           '<input id="mp-chat-in" type="text" placeholder="Сообщение..." class="flex-1 rounded-lg bg-slate-900 border border-slate-700 px-2 py-1 text-[11px] text-white" />' +
@@ -5471,6 +5558,54 @@
         '</div>' +
       '</div>';
     document.body.appendChild(panel);
+
+    const syncTransToggleUI = () => {
+      const track = panel.querySelector('#mp-autotrans-track');
+      const knob = panel.querySelector('#mp-autotrans-knob');
+      if (track) track.className = 'relative inline-flex w-8 h-4 rounded-full transition ' + (autoTrans ? 'bg-emerald-500' : 'bg-slate-700');
+      if (knob) knob.className = 'inline-block w-3 h-3 rounded-full bg-white shadow transform transition mt-0.5 ' + (autoTrans ? 'translate-x-4' : 'translate-x-0.5');
+    };
+
+    const chk = panel.querySelector('#mp-autotrans-chk');
+    if (chk) {
+      chk.addEventListener('change', () => {
+        autoTrans = chk.checked;
+        localStorage.setItem('ig_chat_autotrans', autoTrans ? '1' : '0');
+        syncTransToggleUI();
+        renderChat();
+      });
+    }
+
+    const renderChat = () => {
+      const cEl = panel.querySelector('#mp-chat');
+      if (!cEl) return;
+      const myNickLower = String(getNick() || '').trim().toLowerCase();
+      cEl.innerHTML = onlineChat.slice(0, 20).map(c => {
+        const matched = onlinePlayers.find(p => (c.playerId && p.id === c.playerId) || (c.name && p.name === c.name));
+        const isMe = (matched && myOnlineId && matched.id === myOnlineId)
+          || (String(c.name || '').trim().toLowerCase() === myNickLower);
+        const lvl = isMe ? getMyLevel() : (matched && matched.level ? matched.level : (c.level || 1));
+
+        let displayTxt = esc(c.text);
+        let badge = '';
+        if (autoTrans && needsRuTranslation(c.text)) {
+          if (transCache.has(c.text) && transCache.get(c.text)) {
+            displayTxt = esc(transCache.get(c.text));
+            badge = ' <span class="text-[9px] text-cyan-400/80" title="Оригинал: ' + esc(c.text) + '">⇄</span>';
+          } else if (!transCache.has(c.text)) {
+            fetchTranslation(c.text);
+          }
+        }
+
+        return '<div class="leading-snug">' +
+          '<button type="button" data-mp-open="1" data-mp-id="' + esc(c.playerId || '') + '" data-mp-name="' + esc(c.name) + '" ' +
+          'class="font-bold text-emerald-300 hover:text-cyan-300 underline decoration-dotted underline-offset-2 cursor-pointer mr-1">' +
+            esc(c.name) + ' <span class="text-[9px] text-amber-300 font-semibold">[Ур. ' + lvl + ']</span>:' +
+          '</button>' +
+          '<span>' + displayTxt + badge + '</span>' +
+        '</div>';
+      }).join('') || '<div class="text-slate-500">Напишите друзьям!</div>';
+    };
 
     const openPlayerByRef = (pid, name) => {
       const found = onlinePlayers.find(p => (pid && p.id === pid) || (name && p.name === name));
@@ -5536,16 +5671,7 @@
         ).join('') || '<div class="text-slate-500">Вы первый на сервере</div>';
       }
 
-      const cEl = panel.querySelector('#mp-chat');
-      if (cEl) {
-        cEl.innerHTML = onlineChat.slice(0, 20).map(c =>
-          '<div class="leading-snug">' +
-            '<button type="button" data-mp-open="1" data-mp-id="' + esc(c.playerId || '') + '" data-mp-name="' + esc(c.name) + '" ' +
-            'class="font-bold text-emerald-300 hover:text-cyan-300 underline decoration-dotted underline-offset-2 cursor-pointer mr-1">' + esc(c.name) + ':</button>' +
-            '<span>' + esc(c.text) + '</span>' +
-          '</div>'
-        ).join('') || '<div class="text-slate-500">Напишите друзьям!</div>';
-      }
+      renderChat();
     });
   } catch (e) {}
 })();
