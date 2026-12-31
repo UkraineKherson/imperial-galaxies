@@ -3266,6 +3266,27 @@
       return false;
     }
 
+    function syncGalaxyFab() {
+      const fab = document.getElementById('ig-fab-galaxy');
+      if (!fab) return;
+      if (currentTab === 'galaxy') {
+        fab.style.display = 'none';
+      } else {
+        fab.style.display = 'flex';
+      }
+      if (!fab._bound) {
+        fab._bound = true;
+        fab.addEventListener('click', () => {
+          SoundFX.click();
+          galaxyListDrawerOpen = false;
+          galaxyAttackMode = false;
+          currentTab = 'galaxy';
+          renderNav();
+          renderView();
+        });
+      }
+    }
+    setInterval(syncGalaxyFab, 400);
     function renderView(opts) {
       const force = opts && opts.force === true;
       if (!force && isUserTypingInMain()) return;
@@ -4146,13 +4167,14 @@
 
             <!-- Floating Bottom Selected Planet Action Panel -->
             ${sel ? `
-              <div class="absolute bottom-24 left-3 right-16 sm:left-1/2 sm:-translate-x-1/2 sm:right-auto sm:w-[min(92vw,520px)] z-30 glass-panel rounded-2xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border ${selStyle.border} shadow-2xl">
+              <div class="absolute bottom-24 left-3 right-16 sm:left-1/2 sm:-translate-x-1/2 sm:right-auto sm:w-[min(92vw,520px)] z-30 glass-panel rounded-2xl p-3 pr-9 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border ${selStyle.border} shadow-2xl">
+                <button type="button" id="btn-close-sel-card" class="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-slate-800/90 hover:bg-rose-600/80 border border-slate-600/50 text-slate-200 hover:text-white text-xs font-bold flex items-center justify-center z-10 transition" title="Закрыть">✕</button>
                 <div class="flex items-center gap-3 min-w-0">
                   <div class="planet-sphere w-11 h-11 sm:w-12 sm:h-12 shrink-0 shadow-lg border border-white/20" style="background: ${selStyle.sphere};"></div>
                   <div class="min-w-0">
                     <div class="flex flex-wrap items-center gap-1.5">
                       <h3 class="text-sm sm:text-base font-bold text-white truncate">${sel.name}</h3>
-                      <button type="button" id="btn-close-sel-card" class="ml-auto px-1.5 py-0.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white text-[10px] font-bold" title="Закрыть">✕</button>
+
                       <span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${selStyle.badge}">
                         ${sel.isMine ? 'Ваша планета' : (sel.owner === 'neutral' ? 'Нейтральная' : `${sel.ownerName} • ${selStyle.label}`)}
                       </span>
@@ -4197,6 +4219,9 @@
               </button>
               <button type="button" data-hud-tab="fleet" class="ig-gold-btn w-12 h-12 rounded-full flex items-center justify-center shadow-2xl" title="Флот и атаки">
                 <i data-lucide="swords" class="w-5 h-5 text-amber-300"></i>
+              </button>
+              <button type="button" data-hud-tab="galaxy" class="ig-gold-btn w-12 h-12 rounded-full flex items-center justify-center shadow-2xl" title="Карта галактики">
+                <i data-lucide="orbit" class="w-5 h-5 text-violet-300"></i>
               </button>
             </div>
 
@@ -7374,5 +7399,9 @@
   } catch (e) {}
 })();
 </script>
+  <button id="ig-fab-galaxy" type="button" class="fixed bottom-4 left-4 z-50 ig-gold-btn h-11 px-3.5 rounded-full flex items-center gap-1.5 text-xs font-extrabold shadow-2xl" style="display:none;" title="Вернуться в галактику">
+    <i data-lucide="orbit" class="w-4 h-4 text-violet-300"></i>
+    <span>Галактика</span>
+  </button>
 </body>
 </html>
