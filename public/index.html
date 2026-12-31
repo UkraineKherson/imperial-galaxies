@@ -4035,9 +4035,9 @@
             <div id="g3d-hover-tip" class="hidden absolute pointer-events-none z-30 -translate-x-1/2 -translate-y-full px-2.5 py-1 rounded-xl bg-space-950/92 border border-cyan-400/50 text-[11px] font-bold text-white shadow-2xl whitespace-nowrap"></div>
 
             <!-- Top Royal-Gold Mobile Strategy HUD -->
-            <div class="absolute top-2 left-2 right-2 flex items-start justify-between gap-2 pointer-events-none z-20">
-              <!-- Top-left Player Crest + XP + Resources -->
-              <div class="flex flex-wrap items-center gap-2 pointer-events-auto max-w-[70%]">
+            <div class="absolute top-2 left-2 right-2 pointer-events-none z-20">
+              <!-- Top-LEFT column: Player Crest -> Shield/Bell/Settings/Shop -> Capture 10 nearest -->
+              <div class="inline-flex flex-col items-start gap-1.5 pointer-events-auto">
                 <button type="button" data-hud-tab="profile" class="flex items-center gap-2 ig-gold-panel rounded-full pl-1 pr-3.5 py-1 text-left">
                   <div class="relative shrink-0">
                     <div class="ig-avatar-ring w-10 h-10 sm:w-11 sm:h-11 rounded-full flex items-center justify-center text-amber-200">
@@ -4046,7 +4046,7 @@
                     <span class="absolute -bottom-1 left-1/2 -translate-x-1/2 px-1.5 py-0 rounded-md bg-amber-500 text-space-950 text-[9px] font-extrabold leading-tight border border-amber-200">${state.emperorLevel || 1}</span>
                   </div>
                   <div class="min-w-0">
-                    <div class="text-xs sm:text-sm font-extrabold text-amber-100 leading-tight truncate max-w-[120px] sm:max-w-[160px]">${state.playerName || 'Император'}</div>
+                    <div class="text-xs sm:text-sm font-extrabold text-amber-100 leading-tight truncate max-w-[110px] sm:max-w-[155px]">${state.playerName || 'Император'}</div>
                     <div class="text-[10px] text-amber-300 font-bold leading-tight">${fmtNum(getPlayerRating())} <span class="text-slate-300">• ${GALAXY_COUNT} гал.</span></div>
                     <div class="w-24 sm:w-28 h-1.5 rounded-full bg-slate-900 border border-amber-400/40 overflow-hidden mt-0.5">
                       <div class="h-full bg-gradient-to-r from-amber-500 to-yellow-300" style="width:${Math.min(100, Math.round(((state.emperorXP || 0) / Math.max(1, getXpForNextLevel(state.emperorLevel || 1))) * 100))}%"></div>
@@ -4054,15 +4054,15 @@
                   </div>
                 </button>
 
-                <!-- Resource pill (Scrap, Fleet, Crystals + '+' button) -->
-                <div class="ig-gold-panel rounded-full px-3 py-1.5 flex items-center gap-2.5 sm:gap-3.5 text-[11px] font-extrabold tabular-nums">
-                  <span class="flex items-center gap-1 text-amber-200" title="Обломки"><i data-lucide="coins" class="w-3.5 h-3.5 text-amber-400"></i>${fmtNum(state.scrap)}</span>
-                  <span class="flex items-center gap-1 text-cyan-200" title="Весь флот"><i data-lucide="rocket" class="w-3.5 h-3.5 text-cyan-300"></i>${fmtNum(getTotalFleet())}</span>
-                  <span class="flex items-center gap-1 text-sky-200" title="Кристаллы"><i data-lucide="gem" class="w-3.5 h-3.5 text-sky-400"></i>${fmtNum(state.crystals)}</span>
-                  <button type="button" data-hud-tab="shop" class="w-5 h-5 rounded-full bg-amber-400 text-space-950 font-black flex items-center justify-center hover:brightness-110" title="Магазин">+</button>
+                <!-- Icons directly UNDER Emperor card -->
+                <div class="ig-gold-panel rounded-full px-1.5 py-1 flex items-center gap-1">
+                  <button type="button" data-hud-tab="inventory" class="w-8 h-8 rounded-full hover:bg-amber-400/20 flex items-center justify-center text-amber-300" title="Щит / Инвентарь"><i data-lucide="shield" class="w-4 h-4"></i></button>
+                  <button type="button" data-hud-tab="log" class="w-8 h-8 rounded-full hover:bg-amber-400/20 flex items-center justify-center text-amber-300" title="Журнал"><i data-lucide="bell" class="w-4 h-4"></i></button>
+                  <button type="button" data-hud-tab="profile" class="w-8 h-8 rounded-full hover:bg-amber-400/20 flex items-center justify-center text-amber-300" title="Настройки / Профиль"><i data-lucide="settings" class="w-4 h-4"></i></button>
+                  <button type="button" data-hud-tab="shop" class="w-8 h-8 rounded-full hover:bg-amber-400/20 flex items-center justify-center text-amber-300" title="Магазин"><i data-lucide="store" class="w-4 h-4"></i></button>
                 </div>
 
-                <!-- Capture 10 neutrals quick pill -->
+                <!-- Capture 10 nearest directly UNDER those icons -->
                 <button id="btn-capture-neutrals" type="button" class="px-2.5 py-1 rounded-full text-[10px] font-extrabold flex items-center gap-1 transition shadow-lg ${
                   canBatch
                     ? 'bg-gradient-to-r from-emerald-400 to-cyan-300 text-space-950 hover:brightness-110 border border-emerald-200'
@@ -4070,27 +4070,28 @@
                 }" ${canBatch ? '' : 'disabled'}>
                   <i data-lucide="flag" class="w-3 h-3"></i>
                   <span>Ближ. +${canBatch ? nextBatch : 0}</span>
-                  <span class="hidden sm:inline opacity-80">(${q.count}/${GAME_CONFIG.neutralDailyLimit})</span>
+                  <span class="opacity-80">(${q.count}/${GAME_CONFIG.neutralDailyLimit})</span>
                 </button>
               </div>
 
-              <!-- Top-right Golden Action Pill + Map Controls -->
-              <div class="flex flex-col items-end gap-1.5 pointer-events-auto">
-                <div class="ig-gold-panel rounded-full px-1.5 py-1 flex items-center gap-1">
-                  <button type="button" data-hud-tab="inventory" class="w-8 h-8 rounded-full hover:bg-amber-400/20 flex items-center justify-center text-amber-300" title="Щит / Инвентарь"><i data-lucide="shield" class="w-4 h-4"></i></button>
-                  <button type="button" data-hud-tab="log" class="w-8 h-8 rounded-full hover:bg-amber-400/20 flex items-center justify-center text-amber-300" title="Журнал"><i data-lucide="bell" class="w-4 h-4"></i></button>
-                  <button type="button" data-hud-tab="profile" class="w-8 h-8 rounded-full hover:bg-amber-400/20 flex items-center justify-center text-amber-300" title="Профиль"><i data-lucide="settings" class="w-4 h-4"></i></button>
-                  <button type="button" data-hud-tab="shop" class="w-8 h-8 rounded-full hover:bg-amber-400/20 flex items-center justify-center text-amber-300" title="Магазин"><i data-lucide="store" class="w-4 h-4"></i></button>
+              <!-- Top-CENTER Resources pill (Gold/Scrap, Fleet, Crystals + '+') -->
+              <div class="absolute top-0 left-1/2 -translate-x-1/2 pointer-events-auto">
+                <div class="ig-gold-panel rounded-full px-3 sm:px-4 py-1.5 flex items-center gap-2.5 sm:gap-4 text-[11px] sm:text-xs font-extrabold tabular-nums whitespace-nowrap">
+                  <span class="flex items-center gap-1 text-amber-200" title="Обломки"><i data-lucide="coins" class="w-3.5 h-3.5 text-amber-400"></i>${fmtNum(state.scrap)}</span>
+                  <span class="flex items-center gap-1 text-cyan-200" title="Весь флот"><i data-lucide="rocket" class="w-3.5 h-3.5 text-cyan-300"></i>${fmtNum(getTotalFleet())}</span>
+                  <span class="flex items-center gap-1 text-sky-200" title="Кристаллы"><i data-lucide="gem" class="w-3.5 h-3.5 text-sky-400"></i>${fmtNum(state.crystals)}</span>
+                  <button type="button" data-hud-tab="shop" class="w-5 h-5 rounded-full bg-amber-400 text-space-950 font-black flex items-center justify-center hover:brightness-110" title="Магазин">+</button>
                 </div>
-                <div class="flex items-center gap-1">
+              </div>
 
-                  <button type="button" id="btn-g3d-reset" class="ig-gold-btn px-2 py-1 rounded-full text-[10px] font-bold flex items-center gap-1" title="Центрировать камеру">
-                    <i data-lucide="rotate-ccw" class="w-3 h-3"></i><span class="hidden sm:inline">Центр</span>
-                  </button>
-                  <button type="button" id="btn-g3d-list-toggle" class="ig-gold-btn px-2 py-1 rounded-full text-[10px] font-bold flex items-center gap-1" title="Список целей">
-                    <i data-lucide="list" class="w-3 h-3"></i><span>Список</span>
-                  </button>
-                </div>
+              <!-- Top-RIGHT Map Controls -->
+              <div class="absolute top-0 right-0 flex items-center gap-1 pointer-events-auto">
+                <button type="button" id="btn-g3d-reset" class="ig-gold-btn px-2.5 py-1.5 rounded-full text-[10px] font-bold flex items-center gap-1" title="Центрировать камеру">
+                  <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i><span class="hidden sm:inline">Центр</span>
+                </button>
+                <button type="button" id="btn-g3d-list-toggle" class="ig-gold-btn px-2.5 py-1.5 rounded-full text-[10px] font-bold flex items-center gap-1" title="Список целей">
+                  <i data-lucide="list" class="w-3.5 h-3.5"></i><span>Список</span>
+                </button>
               </div>
             </div>
 
@@ -4145,12 +4146,13 @@
 
             <!-- Floating Bottom Selected Planet Action Panel -->
             ${sel ? `
-              <div class="absolute bottom-16 left-3 right-16 sm:right-auto sm:max-w-lg z-20 glass-panel rounded-2xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border ${selStyle.border} shadow-2xl">
+              <div class="absolute bottom-24 left-3 right-16 sm:left-1/2 sm:-translate-x-1/2 sm:right-auto sm:w-[min(92vw,520px)] z-30 glass-panel rounded-2xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border ${selStyle.border} shadow-2xl">
                 <div class="flex items-center gap-3 min-w-0">
                   <div class="planet-sphere w-11 h-11 sm:w-12 sm:h-12 shrink-0 shadow-lg border border-white/20" style="background: ${selStyle.sphere};"></div>
                   <div class="min-w-0">
                     <div class="flex flex-wrap items-center gap-1.5">
                       <h3 class="text-sm sm:text-base font-bold text-white truncate">${sel.name}</h3>
+                      <button type="button" id="btn-close-sel-card" class="ml-auto px-1.5 py-0.5 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-white text-[10px] font-bold" title="Закрыть">✕</button>
                       <span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${selStyle.badge}">
                         ${sel.isMine ? 'Ваша планета' : (sel.owner === 'neutral' ? 'Нейтральная' : `${sel.ownerName} • ${selStyle.label}`)}
                       </span>
@@ -4615,20 +4617,32 @@
       };
       wrap.onpointerleave = () => { isDragging = false; };
 
-      wrap.onwheel = (e) => {
+      const onWheelZoom = (e) => {
         e.preventDefault();
-        orbit.targetRadius = Math.max(32, Math.min(540, orbit.targetRadius + e.deltaY * 0.18));
+        const factor = e.deltaY > 0 ? 1.14 : 0.87;
+        orbit.targetRadius = Math.max(32, Math.min(2400, orbit.targetRadius * factor));
       };
-      wrap.ontouchmove = (e) => {
+      wrap.addEventListener('wheel', onWheelZoom, { passive: false });
+      wrap.addEventListener('touchstart', (e) => {
         if (e.touches.length === 2) {
+          isDragging = false;
+          lastPinchDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+        }
+      }, { passive: true });
+      wrap.addEventListener('touchmove', (e) => {
+        if (e.touches.length === 2) {
+          e.preventDefault();
+          isDragging = false;
           const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
-          if (lastPinchDist !== null) {
-            orbit.targetRadius = Math.max(32, Math.min(540, orbit.targetRadius - (d - lastPinchDist) * 0.65));
+          if (lastPinchDist !== null && d > 1) {
+            orbit.targetRadius = Math.max(32, Math.min(2400, orbit.targetRadius * (lastPinchDist / d)));
           }
           lastPinchDist = d;
         }
-      };
-      wrap.ontouchend = () => { lastPinchDist = null; };
+      }, { passive: false });
+      wrap.addEventListener('touchend', (e) => {
+        if (!e.touches || e.touches.length < 2) lastPinchDist = null;
+      }, { passive: true });
 
       const onResize = () => {
         const w = Math.max(240, wrap.clientWidth);
@@ -4766,6 +4780,8 @@
 
     function bindGalaxy() {
       initGalaxy3D();
+      const closeSelBtn = document.getElementById('btn-close-sel-card');
+      if (closeSelBtn) closeSelBtn.addEventListener('click', (ev) => { ev.stopPropagation(); selectedGalaxyPlanetId = null; renderView(); });
       const homeDock = document.getElementById('btn-g3d-home-dock');
       if (homeDock) {
         homeDock.addEventListener('click', (ev) => {
@@ -6576,18 +6592,40 @@
             <button type="button" id="auth-submit-btn" class="w-full py-3 rounded-xl text-sm font-extrabold bg-gradient-to-r from-cyan-500 to-blue-600 text-white hover:brightness-110 shadow-lg">
               ${mode === 'login' ? 'Войти в игру' : 'Создать аккаунт и начать'}
             </button>
-            <button type="button" id="auth-guest-btn" class="w-full text-[11px] text-slate-400 hover:text-slate-200 underline">
-              Продолжить без входа
-            </button>
+            <div class="relative flex flex-col items-center pt-1">
+              <button type="button" id="auth-lang-btn" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-space-900/90 hover:bg-space-850 border border-cyan-400/40 text-xs font-semibold text-cyan-200 transition shadow">
+                <span>🌐</span>
+                <span>Select language</span>
+              </button>
+              <div id="auth-lang-list" class="hidden mt-2 w-56 max-h-52 overflow-y-auto rounded-2xl bg-space-950/98 border border-cyan-400/45 shadow-2xl p-1.5 space-y-0.5 text-xs">
+                ${(typeof IG_LANGS !== 'undefined' ? IG_LANGS : []).map(l => `
+                  <button type="button" data-auth-lang="${l.code}" class="w-full text-left px-3 py-2 rounded-xl flex items-center justify-between transition ${getGameLang() === l.code ? 'bg-cyan-500/25 text-white font-bold border border-cyan-400/45' : 'text-slate-200 hover:bg-slate-800/80'}">
+                    <span>${l.label}</span>
+                    ${getGameLang() === l.code ? '<span class="text-cyan-300 text-[10px]">✓</span>' : ''}
+                  </button>
+                `).join('')}
+              </div>
+            </div>
           </div>
         `;
         overlay.querySelector('#auth-tab-login').onclick = () => { mode = 'login'; renderAuth(); };
         overlay.querySelector('#auth-tab-reg').onclick = () => { mode = 'register'; renderAuth(); };
-        overlay.querySelector('#auth-guest-btn').onclick = () => {
-          state.sessionActive = true;
-          saveState();
-          overlay.remove();
-        };
+        const authLangBtn = overlay.querySelector('#auth-lang-btn');
+        const authLangList = overlay.querySelector('#auth-lang-list');
+        if (authLangBtn && authLangList) {
+          authLangBtn.onclick = () => {
+            authLangList.classList.toggle('hidden');
+          };
+          authLangList.querySelectorAll('[data-auth-lang]').forEach(lb => {
+            lb.onclick = () => {
+              const code = lb.dataset.authLang;
+              authLangList.classList.add('hidden');
+              setGameLang(code);
+              renderAuth();
+              if (typeof applyGameLanguage === 'function') setTimeout(applyGameLanguage, 150);
+            };
+          });
+        }
         overlay.querySelector('#auth-submit-btn').onclick = () => {
           const loginVal = (overlay.querySelector('#auth-login-in')?.value || '').trim();
           const passVal = overlay.querySelector('#auth-pass-in')?.value || '';
@@ -7128,12 +7166,19 @@
 
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = 'fixed bottom-28 lg:bottom-16 right-4 z-50 px-3.5 py-2 rounded-full bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-2xl border border-emerald-300/50 flex items-center gap-1.5';
-    btn.innerHTML = '<span class="w-2 h-2 rounded-full bg-white animate-pulse"></span><span>Онлайн</span> <span id="mp-cnt" class="px-1.5 py-0.2 rounded-full bg-black/30">1</span>';
+    btn.className = 'fixed bottom-2.5 left-1/2 -translate-x-1/2 z-40 w-[min(62vw,420px)] px-3 py-1.5 rounded-xl text-left text-[11px] font-medium text-slate-200 shadow-2xl flex flex-col gap-0.5 cursor-pointer';
+    btn.style.background = 'linear-gradient(180deg, rgba(16, 22, 42, 0.86) 0%, rgba(10, 14, 28, 0.92) 100%)';
+    btn.style.border = '1px solid rgba(234, 191, 96, 0.65)';
+    btn.style.backdropFilter = 'blur(8px)';
+    btn.innerHTML =
+      '<div class="flex items-center justify-between text-[10px] font-bold text-amber-300 border-b border-amber-400/20 pb-0.5">' +
+        '<span>● Онлайн чат (<span id="mp-cnt">1</span>)</span><span class="text-slate-400">▲ открыть</span>' +
+      '</div>' +
+      '<div id="mp-preview" class="text-[10px] leading-tight text-slate-200 truncate opacity-95">Нажмите, чтобы написать в чат...</div>';
     document.body.appendChild(btn);
 
     const panel = document.createElement('div');
-    panel.className = 'hidden fixed bottom-40 lg:bottom-28 right-4 z-50 w-72 sm:w-80 max-w-[92vw] rounded-2xl bg-slate-950/95 border border-emerald-400/40 shadow-2xl backdrop-blur-md p-3 text-xs text-slate-200 space-y-2.5';
+    panel.className = 'hidden fixed bottom-16 left-1/2 -translate-x-1/2 z-50 w-[min(92vw,440px)] rounded-2xl bg-[#0d1428]/95 border border-[#eabf60]/70 shadow-2xl backdrop-blur-md p-3 text-xs text-slate-200 space-y-2.5';
     panel.innerHTML =
       '<div class="flex items-center justify-between border-b border-slate-700/70 pb-1.5">' +
         '<span class="font-bold text-emerald-300">● Общий сервер (Игроки)</span>' +
@@ -7206,6 +7251,15 @@
           '<span>' + displayTxt + badge + '</span>' +
         '</div>';
       }).join('') || '<div class="text-slate-500">Напишите друзьям!</div>';
+      const pv = btn.querySelector('#mp-preview');
+      if (pv) {
+        if (onlineChat.length > 0) {
+          const last = onlineChat[0];
+          pv.innerHTML = '<strong class="text-amber-300">' + esc(last.name) + ':</strong> ' + esc(last.text);
+        } else {
+          pv.textContent = 'Нажмите, чтобы написать в чат...';
+        }
+      }
     };
 
     const openPlayerByRef = (pid, name) => {
