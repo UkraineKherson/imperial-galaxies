@@ -5350,7 +5350,7 @@
         ship.scale.setScalar(1.35);
         scene.add(ship);
         let timerEl = null;
-        if (labelsLayer) {
+        if (labelsEl) {
           timerEl = document.createElement('div');
           const fType = fl.type || 'attack';
           const isScout = fType === 'scout';
@@ -5372,7 +5372,7 @@
           timerEl.style.zIndex = '18';
           timerEl.dataset.icon = icon;
           timerEl.textContent = `${icon} ${fmtDuration(Math.max(0, (fl.arrivesAt - Date.now()) / 1000))}`;
-          labelsLayer.appendChild(timerEl);
+          labelsEl.appendChild(timerEl);
         }
         flightMarkers.push({ ship, line, curve, startedAt: fl.startedAt, arrivesAt: fl.arrivesAt, timerEl, lastSec: -1 });
       });
