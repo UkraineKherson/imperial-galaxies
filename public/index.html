@@ -345,9 +345,11 @@
           level: 1,
           x: 50,
           y: 50,
-          x3: 0,
-          y3: 0,
-          z3: 0,
+          ...(() => {
+            const a = Math.random() * Math.PI * 2;
+            const r = 22 + Math.random() * 102; // random: near center, mid-ring, or outer edge
+            return { x3: +(Math.cos(a) * r).toFixed(1), y3: +((Math.random() - 0.5) * 8).toFixed(1), z3: +(Math.sin(a) * r * 0.85).toFixed(1) };
+          })(),
           theme: 'terra'
         }
       },
@@ -1134,7 +1136,11 @@
             theme: myTarget.theme,
             rewardScrap: myTarget.level * 120
           });
-          logEvent('defeat', `ПОТЕРЯ ПЛАНЕТЫ: Бот «${bot.name}» захватил ${myTarget.name}. Уничтожено врагов: ${fmtNum(bLoss)} (+${fmtNum(bLoss)} опыта).`);
+          const _dLossXp = Math.round(bLoss * _lossXpMult);
+          logEvent('defeat', `ПОТЕРЯ ПЛАНЕТЫ: Бот «${bot.name}» захватил ${myTarget.name}.`, {
+            kind: 'defeat', target: myTarget.name, enemy: bot.name,
+            xp: _dLossXp, killed: bLoss, lost: Number(myTarget.fleet) || 0, gold: 0
+          });
           showToast(`Потеряна планета ${myTarget.name}!`, `Её захватил бот «${bot.name}».`, 'red');
         } else {
           // Player DEFENDED! Bot loses 20%, remaining 80% immediately reappear in bot's capital!
@@ -1155,7 +1161,10 @@
             addClanPvpPoints(defPvpPts, `оборона от ${bot.name || 'игрока'}`);
           }
           const _xpTag = _defXpMult === 2 ? ' (×2 опыт!)' : (_defXpMult === 0 ? ' (враг слабее ×2 — 0 опыта)' : '');
-          logEvent('victory', `ОБОРОНА! Вы отбили атаку бота «${bot.name}» на ${myTarget.name}. У врага погибло 20% (${fmtNum(bLoss)} кор., +${fmtNum(_defXp)} опыта${_xpTag}), добыча: +${fmtNum(defSalvage)} обломков.`);
+          logEvent('victory', `ОБОРОНА! Вы отбили атаку «${bot.name}» на ${myTarget.name}.${_xpTag}`, {
+            kind: 'defense', target: myTarget.name, enemy: bot.name,
+            xp: _defXp, killed: bLoss, lost: 0, gold: defSalvage
+          });
           SoundFX.victory();
           showThrottledToast('bot_def', 15000, `Оборона ${myTarget.name}!`, `Атака бота «${bot.name}» отбита. +${fmtNum(defSalvage)} обломков, погибло 20% (${fmtNum(bLoss)} кор.).`, 'green');
         }
@@ -2251,9 +2260,9 @@
     }
 
     // Event log & Toasts
-    function logEvent(type, text) {
-      state.events.unshift({ id: uid('evt'), time: Date.now(), type, text });
-      if (state.events.length > 40) state.events = state.events.slice(0, 40);
+    function logEvent(type, text, report = null) {
+      state.events.unshift({ id: uid('evt'), time: Date.now(), type, text, report: report || null });
+      if (state.events.length > 80) state.events = state.events.slice(0, 80);
     }
     const _toastCooldowns = {};
     function showThrottledToast(key, cooldownMs, title, body = '', tone = 'cyan') {
@@ -2626,7 +2635,10 @@
           const home = state.planets.find(p => p.id === fl.originPlanetId) || state.planets[0];
           if (home) home.fleet = (Number(home.fleet) || 0) + survivors;
           const _vXpTagP = _vXpMult === 2 ? ' (×2 опыт!)' : (_vXpMult === 0 ? ' (0 опыта)' : '');
-          logEvent('loot', `☠️ ПИРАТЫ РАЗГРОМЛЕНЫ (${target.name}, ур. ${target.level})! База уничтожена, флот (${fmtNum(survivors)} кор.) вернулся на ${home ? home.name : 'столицу'}. Добыто: +${pirateCrystals} крист., +${pirateFrags} фрагм., +${fmtNum(lootScrap)} обл., +${fmtNum(_vXpGain)} опыта${_vXpTagP} и артефакт.`);
+          logEvent('victory', `☠️ ПИРАТЫ РАЗГРОМЛЕНЫ (${target.name}, ур. ${target.level})! Добыто: +${pirateCrystals} крист., +${pirateFrags} фрагм. и артефакт.${_vXpTagP}`, {
+            kind: 'pirate', target: target.name, enemy: 'Пираты',
+            xp: _vXpGain, killed: killedEnemy, lost: playerLosses, gold: lootScrap
+          });
           SoundFX.victory();
           showToast(
             `☠️ Пираты разгромлены!`,
@@ -2671,7 +2683,10 @@
         });
 
         const _vXpTag = _vXpMult === 2 ? ' (×2 опыт!)' : (_vXpMult === 0 ? ' (враг слабее ×2 — 0 опыта)' : ' (×1)');
-        logEvent('victory', `ПОБЕДА! Захвачена планета ${target.name} (ур. ${target.level}). Уничтожено: ${fmtNum(killedEnemy)} кор. (+${fmtNum(_vXpGain)} опыта${_vXpTag}). Потери: ${fmtNum(playerLosses)} кор. Добыча: +${fmtNum(lootScrap)} обломков.`);
+        logEvent('victory', `ПОБЕДА! Захвачена планета ${target.name} (ур. ${target.level}).${_vXpTag}`, {
+          kind: 'victory', target: target.name, enemy: target.ownerName || 'Гарнизон',
+          xp: _vXpGain, killed: killedEnemy, lost: playerLosses, gold: lootScrap
+        });
         SoundFX.victory();
         showToast(
           `Планета ${target.name} захвачена!`,
@@ -2698,7 +2713,10 @@
         state.stats.totalShipsLost += playerLosses;
         grantCombatXP(_lXpGain);
 
-        logEvent('defeat', `ПОРАЖЕНИЕ у планеты ${target.name}. Погибло 20% (${fmtNum(playerLosses)} кор.), остальные ${fmtNum(survivors)} кор. вернулись в столицу ${capital ? capital.name : ''}. Уничтожено врагов: ${fmtNum(enemyLosses)} (+${fmtNum(_lXpGain)} опыта${_lXpTag}).`);
+        logEvent('defeat', `ПОРАЖЕНИЕ у планеты ${target.name}. Остаток ${fmtNum(survivors)} кор. вернулся в столицу.${_lXpTag}`, {
+          kind: 'defeat', target: target.name, enemy: target.ownerName || 'Гарнизон',
+          xp: _lXpGain, killed: enemyLosses, lost: playerLosses, gold: 0
+        });
         SoundFX.defeat();
         showToast(
           `Поражение у ${target.name}`,
@@ -3599,9 +3617,76 @@
         case 'clans':       main.innerHTML = viewClans(); bindClans(); break;
         case 'leaderboard': main.innerHTML = viewLeaderboard(); bindLeaderboard(); break;
         case 'shop':        main.innerHTML = viewShop(); bindShop(); break;
+        case 'log':         main.innerHTML = viewLog(); bindLog(); break;
         default:            main.innerHTML = viewHome(); bindHome();
       }
       refreshIcons();
+    }
+
+    let logFilterMode = 'all';
+    function renderEventRow(ev) {
+      const dot = ev.type === 'victory' ? 'bg-lime-400' : ev.type === 'defeat' ? 'bg-rose-400' : ev.type === 'loot' ? 'bg-fuchsia-400' : ev.type === 'upgrade' ? 'bg-amber-400' : 'bg-cyan-400';
+      const r = ev.report;
+      const reportHtml = r ? `
+        <div class="mt-2 grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[10px]">
+          <div class="rounded-lg bg-amber-500/10 border border-amber-400/25 px-2 py-1 text-amber-200 font-bold tabular-nums">⭐ Опыт: +${fmtNum(r.xp || 0)}</div>
+          <div class="rounded-lg bg-lime-500/10 border border-lime-400/25 px-2 py-1 text-lime-200 font-bold tabular-nums">💀 Убито: ${fmtNum(r.killed || 0)}</div>
+          <div class="rounded-lg bg-rose-500/10 border border-rose-400/25 px-2 py-1 text-rose-200 font-bold tabular-nums">💔 Потеряно: ${fmtNum(r.lost || 0)}</div>
+          <div class="rounded-lg bg-yellow-500/10 border border-yellow-400/25 px-2 py-1 text-yellow-200 font-bold tabular-nums">🪙 Золото: +${fmtNum(r.gold || 0)}</div>
+        </div>
+      ` : '';
+      return `
+        <div class="flex items-start gap-2.5 py-2.5 px-2.5 rounded-xl bg-space-950/45 border ${r ? (r.kind === 'defeat' ? 'border-rose-400/30' : 'border-lime-400/25') : 'border-white/5'}">
+          <span class="w-2 h-2 rounded-full ${dot} mt-1.5 shrink-0"></span>
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center justify-between gap-2">
+              <p class="text-xs text-slate-100 font-medium leading-snug">${ev.text}</p>
+              <span class="text-[10px] text-slate-500 shrink-0">${fmtTime(ev.time)}</span>
+            </div>
+            ${reportHtml}
+          </div>
+        </div>
+      `;
+    }
+    function viewLog() {
+      const filtered = state.events.filter(ev => {
+        if (logFilterMode === 'battles') return !!ev.report || ev.type === 'victory' || ev.type === 'defeat';
+        if (logFilterMode === 'loot') return ev.type === 'loot' || (ev.report && ev.report.kind === 'pirate');
+        return true;
+      });
+      const btnCls = (m) => logFilterMode === m
+        ? 'bg-amber-400 text-space-950 font-extrabold'
+        : 'bg-white/5 text-slate-300 hover:bg-white/10 border border-white/10';
+      return `
+        <div class="space-y-4">
+          <div class="glass-panel rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 class="text-lg font-extrabold text-white flex items-center gap-2">
+                <i data-lucide="bell" class="w-5 h-5 text-amber-300"></i> Сообщения и отчёты боёв
+              </h2>
+              <p class="text-[11px] text-slate-400">Показаны последние ${filtered.length} событий • в каждом бою указаны опыт, потери и золото.</p>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <button type="button" data-log-filter="all" class="px-3 py-1.5 rounded-xl text-[11px] transition ${btnCls('all')}">Все</button>
+              <button type="button" data-log-filter="battles" class="px-3 py-1.5 rounded-xl text-[11px] transition ${btnCls('battles')}">⚔️ Отчёты боёв</button>
+              <button type="button" data-log-filter="loot" class="px-3 py-1.5 rounded-xl text-[11px] transition ${btnCls('loot')}">🎁 Добыча</button>
+            </div>
+          </div>
+          <section class="glass-panel rounded-2xl p-4 space-y-2">
+            ${filtered.length > 0
+              ? filtered.map(ev => renderEventRow(ev)).join('')
+              : `<p class="text-xs text-slate-400 py-6 text-center">Пока нет записей в этой категории.</p>`}
+          </section>
+        </div>
+      `;
+    }
+    function bindLog() {
+      document.querySelectorAll('[data-log-filter]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          logFilterMode = btn.dataset.logFilter;
+          renderView({ force: true });
+        });
+      });
     }
 
     // --- 1. HOME ---
@@ -3646,18 +3731,7 @@
           `).join('')
         : `<p class="text-xs text-slate-400">Флот находится на орбитах ваших планет.</p>`;
 
-      const recentEventsHtml = state.events.slice(0, 6).map(ev => {
-        const dot = ev.type === 'victory' ? 'bg-emerald-400' : ev.type === 'defeat' ? 'bg-red-400' : ev.type === 'loot' ? 'bg-fuchsia-400' : ev.type === 'upgrade' ? 'bg-amber-400' : 'bg-cyan-400';
-        return `
-          <div class="flex items-start gap-2.5 py-2 border-b border-indigo-400/10 last:border-0">
-            <span class="w-2 h-2 rounded-full ${dot} mt-1.5 shrink-0"></span>
-            <div class="min-w-0 flex-1">
-              <p class="text-xs text-slate-200 leading-relaxed">${ev.text}</p>
-              <span class="text-[10px] text-slate-500">${fmtTime(ev.time)}</span>
-            </div>
-          </div>
-        `;
-      }).join('');
+      const recentEventsHtml = state.events.slice(0, 6).map(ev => renderEventRow(ev)).join('');
 
       const bonuses = getBonuses();
       const hasGear = state.inventory.length > 0;
@@ -4490,7 +4564,59 @@
             </div>
 
             <!-- Floating Bottom Selected Planet Action Panel -->
-            ${sel ? `
+            ${sel ? (sel.isMine ? (() => {
+              const upgCost = getUpgradeCost(sel.level);
+              const canUpg = state.scrap >= upgCost && !isPlanetUnderAttack(sel.id);
+              return `
+                <div class="absolute bottom-24 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 sm:gap-3 pointer-events-auto select-none">
+                  <!-- LEFT 2 round golden buttons -->
+                  <div class="flex flex-col gap-2 items-end">
+                    <button type="button" id="btn-autocollect-10" data-dest-id="${sel.id}" class="group flex items-center gap-1.5" title="Собрать флот с 10 ближайших своих планет">
+                      <span class="hidden sm:inline-block px-2.5 py-1 rounded-full bg-space-950/95 border border-amber-400/60 text-amber-100 text-[11px] font-extrabold shadow-lg group-hover:border-amber-300">Сбор</span>
+                      <span class="w-11 h-11 sm:w-12 sm:h-12 rounded-full ig-avatar-ring flex flex-col items-center justify-center shadow-2xl group-hover:brightness-115 group-active:scale-95 transition">
+                        <i data-lucide="magnet" class="w-4 h-4 sm:w-5 sm:h-5 text-amber-300"></i>
+                        <span class="sm:hidden text-[7px] font-extrabold text-amber-100 leading-none mt-0.5">Сбор</span>
+                      </span>
+                    </button>
+                    <button type="button" id="btn-upgrade-sel-planet" data-upg-id="${sel.id}" class="group flex items-center gap-1.5" title="Улучшить планету (цена: ${fmtNum(upgCost)} золота)">
+                      <span class="hidden sm:inline-block px-2.5 py-1 rounded-full bg-space-950/95 border border-amber-400/60 text-amber-100 text-[11px] font-extrabold shadow-lg group-hover:border-amber-300">Улучшить</span>
+                      <span class="relative w-11 h-11 sm:w-12 sm:h-12 rounded-full ig-avatar-ring flex flex-col items-center justify-center shadow-2xl ${canUpg ? 'group-hover:brightness-115' : 'opacity-65'} group-active:scale-95 transition">
+                        <i data-lucide="arrow-up-circle" class="w-4 h-4 sm:w-5 sm:h-5 ${canUpg ? 'text-lime-300' : 'text-slate-400'}"></i>
+                        <span class="absolute -bottom-2 px-1.5 py-0 rounded-full bg-space-950 border ${canUpg ? 'border-amber-400 text-amber-300' : 'border-rose-400/60 text-rose-300'} text-[8px] font-extrabold tabular-nums whitespace-nowrap shadow">${fmtNum(upgCost)}</span>
+                      </span>
+                    </button>
+                  </div>
+
+                  <!-- CENTER royal-gold crest with planet name, level, fleet & close button -->
+                  <div class="relative ig-gold-panel rounded-2xl px-4 sm:px-6 py-3 min-w-[168px] sm:min-w-[220px] text-center shadow-2xl border-2 border-amber-400/75">
+                    <button type="button" id="btn-close-sel-card" class="absolute -top-2.5 -right-2.5 w-6 h-6 rounded-full bg-rose-600 hover:bg-rose-500 border border-rose-200 text-white text-xs font-black flex items-center justify-center z-10 shadow-lg transition" title="Закрыть">✕</button>
+                    <div class="text-[9px] font-bold uppercase tracking-widest text-lime-300 mb-0.5">${sel.isCapital ? '👑 Столица' : 'Ваша планета'}</div>
+                    <h3 class="text-base sm:text-lg font-black text-amber-200 tracking-wide truncate max-w-[160px] sm:max-w-[210px] mx-auto uppercase">${sel.name}</h3>
+                    <div class="text-[11px] sm:text-xs font-bold text-slate-200 tabular-nums mt-0.5">
+                      Ур. <span class="text-amber-300">${sel.level}</span> <span class="text-slate-500">|</span> <span class="text-lime-300">${fmtNum(sel.fleet)}</span> кор.
+                    </div>
+                  </div>
+
+                  <!-- RIGHT 2 round golden buttons -->
+                  <div class="flex flex-col gap-2 items-start">
+                    <button type="button" id="btn-start-atk-mode" class="group flex items-center gap-1.5" title="Отправить войско с этой планеты">
+                      <span class="w-11 h-11 sm:w-12 sm:h-12 rounded-full ig-avatar-ring flex flex-col items-center justify-center shadow-2xl group-hover:brightness-115 group-active:scale-95 transition">
+                        <i data-lucide="swords" class="w-4 h-4 sm:w-5 sm:h-5 text-amber-300"></i>
+                        <span class="sm:hidden text-[6.5px] font-extrabold text-amber-100 leading-none mt-0.5">Атака</span>
+                      </span>
+                      <span class="hidden sm:inline-block px-2.5 py-1 rounded-full bg-space-950/95 border border-amber-400/60 text-amber-100 text-[11px] font-extrabold shadow-lg group-hover:border-amber-300">Отправить</span>
+                    </button>
+                    <button type="button" id="btn-multiscout-sel" data-origin-id="${sel.id}" class="group flex items-center gap-1.5" title="Мультискаут: разведка ближайших врагов и нейтралов">
+                      <span class="w-11 h-11 sm:w-12 sm:h-12 rounded-full ig-avatar-ring flex flex-col items-center justify-center shadow-2xl group-hover:brightness-115 group-active:scale-95 transition">
+                        <i data-lucide="eye" class="w-4 h-4 sm:w-5 sm:h-5 text-cyan-300"></i>
+                        <span class="sm:hidden text-[6.5px] font-extrabold text-amber-100 leading-none mt-0.5">Скаут</span>
+                      </span>
+                      <span class="hidden sm:inline-block px-2.5 py-1 rounded-full bg-space-950/95 border border-amber-400/60 text-amber-100 text-[11px] font-extrabold shadow-lg group-hover:border-amber-300">Мультискаут</span>
+                    </button>
+                  </div>
+                </div>
+              `;
+            })() : `
               <div class="absolute bottom-24 left-3 right-16 sm:left-1/2 sm:-translate-x-1/2 sm:right-auto sm:w-[min(92vw,520px)] z-30 glass-panel rounded-2xl p-3 pr-9 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border ${selStyle.border} shadow-2xl">
                 <button type="button" id="btn-close-sel-card" class="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-slate-800/90 hover:bg-rose-600/80 border border-slate-600/50 text-slate-200 hover:text-white text-xs font-bold flex items-center justify-center z-10 transition" title="Закрыть">✕</button>
                 <div class="flex items-center gap-3 min-w-0">
@@ -4498,29 +4624,20 @@
                   <div class="min-w-0">
                     <div class="flex flex-wrap items-center gap-1.5">
                       <h3 class="text-sm sm:text-base font-bold text-white truncate">${sel.name}</h3>
-
                       <span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${selStyle.badge}">
-                        ${sel.isMine ? 'Ваша планета' : (sel.owner === 'neutral' ? 'Нейтральная' : `${sel.ownerName} • ${selStyle.label}`)}
+                        ${sel.owner === 'neutral' ? 'Нейтральная' : `${sel.ownerName} • ${selStyle.label}`}
                       </span>
                     </div>
                     <div class="flex flex-wrap items-center gap-x-3 gap-y-0.5 mt-0.5 text-[11px]">
                       <span class="text-slate-400">${sel.system} • Ур. ${sel.level}</span>
                       <span class="text-slate-200">Флот: <strong class="${selStyle.text}">${isTargetScouted(sel) ? fmtNum(sel.fleet) : '???'}</strong></span>
-                      ${(!sel.isMine && !sel.isBlackHole && isTargetScouted(sel)) ? (() => { const es = getTargetOwnerCombatStats(sel); return `<span class="text-rose-300 font-semibold">🛡 +${es.defPct}% • обломки +${es.lootDefPct}% • ⚔️ +${es.atkPct}%</span>`; })() : ''}
-                      ${sel.isBlackHole ? `<span class="text-purple-300 font-bold">🕳️ Чёрная дыра Ур.${sel.level} • Защита: ${fmtNum(sel.fleet || getBlackHoleDefense(sel.level))}</span>` : ''}${sel.isBonus ? `<span class="text-sky-300 font-bold">★ Бонус: +${sel.bonusValue}% ${BONUS_STAT_LABELS[sel.bonusStat] || sel.bonusStat} (${fmtDuration(Math.max(0, ((sel.bonusExpiresAt || 0) - Date.now()) / 1000))})</span>` : ''}${!sel.isMine ? `<span class="text-amber-300">+${fmtNum(sel.rewardScrap)} обл.${sel.owner === 'pirate' ? ' • 💎 5–15 • 🎁 арт.' : ''}</span>` : ''}
+                      ${(!sel.isBlackHole && isTargetScouted(sel)) ? (() => { const es = getTargetOwnerCombatStats(sel); return `<span class="text-rose-300 font-semibold">🛡 +${es.defPct}% • обломки +${es.lootDefPct}% • ⚔️ +${es.atkPct}%</span>`; })() : ''}
+                      ${sel.isBlackHole ? `<span class="text-purple-300 font-bold">🕳️ Чёрная дыра Ур.${sel.level} • Защита: ${fmtNum(sel.fleet || getBlackHoleDefense(sel.level))}</span>` : ''}${sel.isBonus ? `<span class="text-sky-300 font-bold">★ Бонус: +${sel.bonusValue}% ${BONUS_STAT_LABELS[sel.bonusStat] || sel.bonusStat} (${fmtDuration(Math.max(0, ((sel.bonusExpiresAt || 0) - Date.now()) / 1000))})</span>` : ''}<span class="text-amber-300">+${fmtNum(sel.rewardScrap)} обл.${sel.owner === 'pirate' ? ' • 💎 5–15 • 🎁 арт.' : ''}</span>
                     </div>
                   </div>
                 </div>
                 <div class="flex flex-wrap gap-1.5 shrink-0">
-                  ${sel.isMine ? `
-                    <button type="button" id="btn-autocollect-10" data-dest-id="${sel.id}" class="px-3 py-2 rounded-xl text-[11px] font-bold bg-gradient-to-r from-violet-500 to-fuchsia-600 hover:brightness-110 text-white shadow-lg flex items-center gap-1">
-                      <i data-lucide="magnet" class="w-3.5 h-3.5"></i> Автосбор (10)
-                    </button>
-                    <button type="button" id="btn-start-atk-mode" class="px-3.5 py-2 rounded-xl text-[11px] font-bold bg-gradient-to-r from-emerald-500 to-teal-600 hover:brightness-110 text-white shadow-lg flex items-center gap-1">
-                      <i data-lucide="navigation" class="w-3.5 h-3.5"></i> Отправить
-                    </button>
-                    <button type="button" data-goto-planet="${sel.id}" class="px-3 py-2 rounded-xl text-[11px] font-bold bg-cyan-500/20 border border-cyan-400/40 text-cyan-100">Управлять</button>
-                  ` : (sel.isCapital ? `
+                  ${sel.isCapital ? `
                     <div class="px-3 py-2 rounded-xl text-[11px] font-bold bg-amber-500/15 border border-amber-400/45 text-amber-200 flex items-center gap-1.5">
                       <i data-lucide="shield-alert" class="w-3.5 h-3.5 text-amber-300"></i> Столица • Защита
                     </div>
@@ -4531,10 +4648,10 @@
                     <button type="button" data-attack-id="${sel.id}" class="px-4 py-2 rounded-xl text-[11px] font-bold bg-gradient-to-r from-rose-500 to-red-600 hover:brightness-110 text-white shadow-lg flex items-center gap-1">
                       <i data-lucide="swords" class="w-3.5 h-3.5"></i> Атаковать
                     </button>
-                  `)}
+                  `}
                 </div>
               </div>
-            ` : ''}
+            `) : ''}
 
             <!-- Bottom-Left Round Golden Tactical Buttons -->
             <div class="absolute bottom-3 left-3 z-20 flex items-center gap-2 pointer-events-auto">
@@ -4791,18 +4908,18 @@
           });
         });
 
-        // Partial giant space debris / asteroids (size of 4-9 planets, 2-4 per galaxy)
-        const bigCount = 2 + Math.floor(rnd() * 3);
+        // Giant space meteorites / asteroids (much larger, 3-5 per galaxy, clear of planets)
+        const bigCount = 3 + Math.floor(rnd() * 3);
         const gPlanets = allPlanetsRef.filter(p => (p.galaxyId || 1) === g);
         for (let b = 0; b < bigCount; b++) {
-          for (let attempt = 0; attempt < 25; attempt++) {
+          for (let attempt = 0; attempt < 35; attempt++) {
             const ang = rnd() * Math.PI * 2;
-            const dist = 42 + rnd() * 88;
+            const dist = 34 + rnd() * 94;
             const ax = off.x + Math.cos(ang) * dist;
             const az = off.z + Math.sin(ang) * dist * 0.85;
-            const rad = 4.6 + rnd() * 4.8; // 4-9 planet radii
-            const hit = gPlanets.some(p => Math.hypot(p._wp.x - ax, p._wp.z - az) < rad + 10);
-            const hitAst = allGiantAsteroids.some(a => Math.hypot(a.x - ax, a.z - az) < rad + a.r + 12);
+            const rad = 9.0 + rnd() * 8.5; // Massive meteorites
+            const hit = gPlanets.some(p => Math.hypot(p._wp.x - ax, p._wp.z - az) < rad + 8);
+            const hitAst = allGiantAsteroids.some(a => Math.hypot(a.x - ax, a.z - az) < rad + a.r + 10);
             if (!hit && !hitAst) {
               allGiantAsteroids.push({ x: ax, y: off.y + (rnd() - 0.5) * 4, z: az, r: rad, rx: rnd() * 3, ry: rnd() * 3 });
               break;
@@ -4907,21 +5024,33 @@
           const dir = p2.clone().sub(p1);
           const len = dir.length();
           if (len < 10) return;
-          const curve = new THREE.LineCurve3(p1, p2);
 
-          // Semi-transparent energy tube (bridge tunnel)
-          const tube = new THREE.Mesh(new THREE.TubeGeometry(curve, 12, 3.8, 10, false), tunnelMat);
+          // Curved / angled hyperspace tunnel (deterministic arc or S-bend per galaxy pair)
+          const brRnd = seededRand(a.g * 97 + b.g * 53 + 11);
+          const perp = new THREE.Vector3(-dir.z, 0, dir.x).normalize();
+          const isSBend = brRnd() > 0.45;
+          const side = brRnd() > 0.5 ? 1 : -1;
+          const bendAmp = len * (0.14 + brRnd() * 0.14); // angled graceful curve
+
+          const ctrl1 = p1.clone().lerp(p2, 0.33).addScaledVector(perp, side * bendAmp);
+          const ctrl2 = p1.clone().lerp(p2, 0.67).addScaledVector(perp, (isSBend ? -side : side) * bendAmp * (isSBend ? 0.9 : 0.85));
+          const curve = new THREE.CatmullRomCurve3([p1, ctrl1, ctrl2, p2]);
+
+          // Semi-transparent curved energy tube (bridge tunnel)
+          const tube = new THREE.Mesh(new THREE.TubeGeometry(curve, 24, 3.8, 10, false), tunnelMat);
           scene.add(tube);
 
-          // Glowing central hyper-rail line
-          const rail = new THREE.Line(new THREE.BufferGeometry().setFromPoints([p1, p2]), railMat);
+          // Glowing central curved hyper-rail line
+          const rail = new THREE.Line(new THREE.BufferGeometry().setFromPoints(curve.getPoints(28)), railMat);
           scene.add(rail);
 
-          // Evenly spaced glowing ring collars along the tunnel
-          const ringCount = Math.max(3, Math.min(8, Math.floor(len / 34)));
-          const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir.clone().normalize());
+          // Evenly spaced glowing ring collars aligned precisely perpendicular to the curved tangent
+          const ringCount = Math.max(4, Math.min(9, Math.floor(len / 28)));
           for (let r = 0; r <= ringCount; r++) {
-            const pt = p1.clone().lerp(p2, r / ringCount);
+            const u = r / ringCount;
+            const pt = curve.getPointAt(u);
+            const tan = curve.getTangentAt(u).normalize();
+            const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), tan);
             colDummy.position.copy(pt);
             colDummy.quaternion.copy(q);
             colDummy.scale.set(1, 1, 1);
@@ -5641,6 +5770,55 @@
       const autoBtn = document.getElementById('btn-autocollect-10');
       if (autoBtn) {
         autoBtn.addEventListener('click', () => autoCollectFromNearest10(autoBtn.dataset.destId));
+      }
+      const upgSelBtn = document.getElementById('btn-upgrade-sel-planet');
+      if (upgSelBtn) {
+        upgSelBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          upgradePlanet(upgSelBtn.dataset.upgId);
+          renderView({ force: true });
+        });
+      }
+      const msBtn = document.getElementById('btn-multiscout-sel');
+      if (msBtn) {
+        msBtn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const origin = state.planets.find(p => p.id === msBtn.dataset.originId) || state.planets[0];
+          if (!origin) return;
+          const oPos = getWorldPos(origin);
+          const scoutingIds = new Set(state.flights.filter(f => f.type === 'scout').map(f => f.targetId));
+          const targets = state.galaxyTargets
+            .filter(t => !t.isCapital && !t.isBlackHole && !scoutingIds.has(t.id) && !state.planets.some(p => p.id === t.id))
+            .map(t => {
+              const tp = getWorldPos(t);
+              return { t, d: Math.hypot(tp.x - oPos.x, tp.z - oPos.z) };
+            })
+            .sort((a, b) => a.d - b.d)
+            .slice(0, 10);
+          if (targets.length === 0) {
+            showToast('Мультискаут', 'Поблизости нет доступных целей для разведки.', 'cyan');
+            return;
+          }
+          const now = Date.now();
+          targets.forEach(({ t }) => {
+            const dur = Math.max(2, Math.round(calcFlightDuration(origin, t, 1) * 0.55));
+            state.flights.push({
+              uid: uid('sct'),
+              type: 'scout',
+              originPlanetId: origin.id,
+              targetId: t.id,
+              targetName: t.name,
+              ships: 1,
+              startedAt: now,
+              arrivesAt: now + dur * 1000
+            });
+          });
+          SoundFX.launch();
+          logEvent('info', `Мультискаут с ${origin.name}: отправлено ${targets.length} разведчиков.`);
+          showToast('Мультискаут запущен!', `Разведчики летят к ${targets.length} ближайшим целям.`, 'cyan');
+          saveState();
+          renderView({ force: true });
+        });
       }
       const startAtk = document.getElementById('btn-start-atk-mode');
       if (startAtk) {
@@ -6864,6 +7042,16 @@
         }
       });
 
+      // Move existing capital off exact galaxy center (0,0,0) to a random spot (near center / mid / edge)
+      const _capP = state.planets.find(p => p.isCapital);
+      if (_capP && Math.hypot(_capP.x3 || 0, _capP.z3 || 0) < 2) {
+        const _a = Math.random() * Math.PI * 2;
+        const _r = 22 + Math.random() * 102;
+        _capP.x3 = +(Math.cos(_a) * _r).toFixed(1);
+        _capP.y3 = +((Math.random() - 0.5) * 8).toFixed(1);
+        _capP.z3 = +(Math.sin(_a) * _r * 0.85).toFixed(1);
+        saveState();
+      }
       ensureBonusPlanets();
       ensureBlackHoles();
       processOfflineProgress();
