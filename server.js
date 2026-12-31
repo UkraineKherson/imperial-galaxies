@@ -281,6 +281,17 @@ setInterval(() => {
 setInterval(saveWorld, 15000);
 
 const app = express();
+app.get('/api/wipe-check', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ wipeVersion: WIPE_VERSION, players: Object.keys(world.players).length });
+});
+app.use((req, res, next) => {
+  if (req.path === '/' || req.path.endsWith('.html')) {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+  }
+  next();
+});
 app.use(express.static(path.join(__dirname, 'public')));
 app.use(express.json());
 app.post('/api/register', async (req, res) => {
