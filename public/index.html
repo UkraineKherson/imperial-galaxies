@@ -2741,13 +2741,16 @@
         return;
       }
 
-      // Pick random neutral planets across the galaxy (Fisher-Yates shuffle)
-      for (let i = neutrals.length - 1; i > 0; i--) {
-        const j = Math.floor(Math.random() * (i + 1));
-        const tmp = neutrals[i];
-        neutrals[i] = neutrals[j];
-        neutrals[j] = tmp;
-      }
+      // Sort neutral planets by distance to player's capital planet (nearest 10 first!)
+      const capNode = state.planets.find(pl => pl.isCapital) || state.planets[0] || origin;
+      const capPos = (typeof getWorldPos === 'function') ? getWorldPos(capNode) : { x: capNode.x3 || 0, y: 0, z: capNode.z3 || 0 };
+      neutrals.sort((a, b) => {
+        const pa = (typeof getWorldPos === 'function') ? getWorldPos(a) : { x: a.x3 || 0, y: 0, z: a.z3 || 0 };
+        const pb = (typeof getWorldPos === 'function') ? getWorldPos(b) : { x: b.x3 || 0, y: 0, z: b.z3 || 0 };
+        const da = Math.hypot(pa.x - capPos.x, pa.z - capPos.z);
+        const db = Math.hypot(pb.x - capPos.x, pb.z - capPos.z);
+        return da - db;
+      });
 
       const batchLimit = Math.min(GAME_CONFIG.neutralBatchLimit, remainingDaily);
       const atkMult = 1 + getBonuses().attack / 100;
@@ -4066,7 +4069,7 @@
                     : 'ig-gold-panel text-slate-400 cursor-not-allowed'
                 }" ${canBatch ? '' : 'disabled'}>
                   <i data-lucide="flag" class="w-3 h-3"></i>
-                  <span>+${canBatch ? nextBatch : 0}</span>
+                  <span>Ближ. +${canBatch ? nextBatch : 0}</span>
                   <span class="hidden sm:inline opacity-80">(${q.count}/${GAME_CONFIG.neutralDailyLimit})</span>
                 </button>
               </div>
@@ -4589,11 +4592,11 @@
         lastX = e.clientX;
         lastY = e.clientY;
         // Flat 2D map mode: drag strictly pans left/right/up/down (no rotation around galaxy)
-        const panScale = orbit.radius * 0.0019;
+        const panScale = orbit.radius * 0.00165;
         orbit.targetTx -= dx * panScale;
-        orbit.targetTz -= dy * panScale;
+        orbit.targetTz -= dy * (panScale * 1.38);
         orbit.targetTheta = 0;
-        orbit.targetPhi = 0.08;
+        orbit.targetPhi = 0.72;
       };
       wrap.onpointerup = (e) => {
         if (!isDragging) return;
@@ -4638,9 +4641,9 @@
 
       const resetBtn = document.getElementById('btn-g3d-reset');
       if (resetBtn) resetBtn.onclick = () => {
-        orbit.targetTheta = 0.72;
-        orbit.targetPhi = 0.86;
-        orbit.targetRadius = 145;
+        orbit.targetTheta = 0;
+        orbit.targetPhi = 0.72;
+        orbit.targetRadius = 165;
         orbit.targetTx = 0; orbit.targetTy = 0; orbit.targetTz = 0;
       };
       const modeBtn = document.getElementById('btn-g3d-mode');
@@ -4765,7 +4768,8 @@
       initGalaxy3D();
       const homeDock = document.getElementById('btn-g3d-home-dock');
       if (homeDock) {
-        homeDock.addEventListener('click', () => {
+        homeDock.addEventListener('click', (ev) => {
+          ev.stopPropagation();
           SoundFX.click();
           galaxyListDrawerOpen = false;
           galaxyAttackMode = false;
@@ -4774,15 +4778,23 @@
           renderView();
         });
       }
-            document.querySelectorAll('[data-hud-tab]').forEach(btn => {
-        btn.addEventListener('click', () => {
+      document.querySelectorAll('[data-hud-tab]').forEach(btn => {
+        btn.addEventListener('click', (ev) => {
+          ev.stopPropagation();
           const t = btn.dataset.hudTab;
-          if (t) switchTab(t);
+          if (!t) return;
+          SoundFX.click();
+          galaxyListDrawerOpen = false;
+          galaxyAttackMode = false;
+          currentTab = t;
+          renderNav();
+          renderView();
         });
       });
       const clanDock = document.getElementById('btn-g3d-clan-dock');
       if (clanDock) {
-        clanDock.addEventListener('click', () => {
+        clanDock.addEventListener('click', (ev) => {
+          ev.stopPropagation();
           SoundFX.click();
           galaxyListDrawerOpen = false;
           galaxyAttackMode = false;
@@ -4793,7 +4805,8 @@
       }
       const invDock = document.getElementById('btn-g3d-inv-dock');
       if (invDock) {
-        invDock.addEventListener('click', () => {
+        invDock.addEventListener('click', (ev) => {
+          ev.stopPropagation();
           SoundFX.click();
           galaxyListDrawerOpen = false;
           galaxyAttackMode = false;
