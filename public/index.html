@@ -2183,6 +2183,7 @@
       state.lastSavedAt = Date.now();
       StorageAdapter.save(state);
       if (typeof saveAccountVault === 'function') saveAccountVault();
+      if (typeof window.igSyncRealStats === 'function') window.igSyncRealStats();
     }
 
     // =========================================================================
@@ -2355,14 +2356,28 @@
         const wasPirate = target.owner === 'pirate';
         let pirateCrystals = 0;
         if (wasPirate) {
-          pirateCrystals = Math.min(50, Math.max(8, Math.round(8 + (target.level || 1) * 5 + Math.random() * 8)));
+          pirateCrystals = 5 + Math.floor(Math.random() * 11); // 5-15 random crystals
           state.crystals = (Number(state.crystals) || 0) + pirateCrystals;
           state.earnedCrystals = (Number(state.earnedCrystals) || 0) + pirateCrystals;
           const pirateFrags = 2 + Math.floor(Math.random() * 4);
           state.speedFragments = getSpeedFragments() + pirateFrags;
           openLevelArtifact(target.level || 1);
-          logEvent('loot', `☠️ ПИРАТЫ РАЗГРОМЛЕНЫ (${target.name}, ур. ${target.level})! Добыто: +${pirateCrystals} кристаллов, +${pirateFrags} фрагм. ускорения и артефакт.`);
+          // Do NOT capture pirate base as a planet: remove it, return surviving ships, respawn pirate elsewhere!
+          state.galaxyTargets = state.galaxyTargets.filter(t => t.id !== target.id);
+          const home = state.planets.find(p => p.id === fl.originPlanetId) || state.planets[0];
+          if (home) home.fleet = (Number(home.fleet) || 0) + survivors;
+          const _vXpTagP = _vXpMult === 2 ? ' (×2 опыт!)' : (_vXpMult === 0 ? ' (0 опыта)' : '');
+          logEvent('loot', `☠️ ПИРАТЫ РАЗГРОМЛЕНЫ (${target.name}, ур. ${target.level})! База уничтожена, флот (${fmtNum(survivors)} кор.) вернулся на ${home ? home.name : 'столицу'}. Добыто: +${pirateCrystals} крист., +${pirateFrags} фрагм., +${fmtNum(lootScrap)} обл., +${fmtNum(_vXpGain)} опыта${_vXpTagP} и артефакт.`);
+          SoundFX.victory();
+          showToast(
+            `☠️ Пираты разгромлены!`,
+            `+${pirateCrystals} крист. • +${pirateFrags} фрагм. • +${fmtNum(lootScrap)} обл. • база переродится в другом месте`,
+            'green'
+          );
           setTimeout(() => spawnPirates(20), 0);
+          saveState();
+          renderView();
+          return;
         }
 
         // Capture planet! Count toward 24h neutral quota if it was neutral
@@ -2967,7 +2982,7 @@
           </div>
           <div class="rounded-xl bg-slate-900/70 border border-slate-700/60 p-2.5">
             <div class="text-[10px] text-slate-400">Трофей</div>
-            <div class="text-sm font-bold text-amber-300">+${fmtNum(target.rewardScrap)}${target.owner === 'pirate' ? ' • до 50💎' : ''}</div>
+            <div class="text-sm font-bold text-amber-300">+${fmtNum(target.rewardScrap)}${target.owner === 'pirate' ? ' • 5–15💎' : ''}</div>
           </div>
         </div>
 
@@ -4065,9 +4080,7 @@
                   <button type="button" data-hud-tab="shop" class="w-8 h-8 rounded-full hover:bg-amber-400/20 flex items-center justify-center text-amber-300" title="Магазин"><i data-lucide="store" class="w-4 h-4"></i></button>
                 </div>
                 <div class="flex items-center gap-1">
-                  <button type="button" id="btn-g3d-mode" class="ig-gold-btn px-2 py-1 rounded-full text-[10px] font-bold flex items-center gap-1" title="Режим камеры">
-                    <i data-lucide="${galaxyCamMode === 'pan' ? 'move' : 'orbit'}" class="w-3 h-3"></i><span class="hidden sm:inline">${galaxyCamMode === 'pan' ? 'Полёт' : 'Вращать'}</span>
-                  </button>
+
                   <button type="button" id="btn-g3d-reset" class="ig-gold-btn px-2 py-1 rounded-full text-[10px] font-bold flex items-center gap-1" title="Центрировать камеру">
                     <i data-lucide="rotate-ccw" class="w-3 h-3"></i><span class="hidden sm:inline">Центр</span>
                   </button>
@@ -4143,7 +4156,7 @@
                       <span class="text-slate-400">${sel.system} • Ур. ${sel.level}</span>
                       <span class="text-slate-200">Флот: <strong class="${selStyle.text}">${isTargetScouted(sel) ? fmtNum(sel.fleet) : '???'}</strong></span>
                       ${(!sel.isMine && !sel.isBlackHole && isTargetScouted(sel)) ? (() => { const es = getTargetOwnerCombatStats(sel); return `<span class="text-rose-300 font-semibold">🛡 +${es.defPct}% • обломки +${es.lootDefPct}% • ⚔️ +${es.atkPct}%</span>`; })() : ''}
-                      ${sel.isBlackHole ? `<span class="text-purple-300 font-bold">🕳️ Чёрная дыра Ур.${sel.level} • Защита: ${fmtNum(sel.fleet || getBlackHoleDefense(sel.level))}</span>` : ''}${sel.isBonus ? `<span class="text-sky-300 font-bold">★ Бонус: +${sel.bonusValue}% ${BONUS_STAT_LABELS[sel.bonusStat] || sel.bonusStat} (${fmtDuration(Math.max(0, ((sel.bonusExpiresAt || 0) - Date.now()) / 1000))})</span>` : ''}${!sel.isMine ? `<span class="text-amber-300">+${fmtNum(sel.rewardScrap)} обл.${sel.owner === 'pirate' ? ' • 💎 до 50 • 🎁 арт.' : ''}</span>` : ''}
+                      ${sel.isBlackHole ? `<span class="text-purple-300 font-bold">🕳️ Чёрная дыра Ур.${sel.level} • Защита: ${fmtNum(sel.fleet || getBlackHoleDefense(sel.level))}</span>` : ''}${sel.isBonus ? `<span class="text-sky-300 font-bold">★ Бонус: +${sel.bonusValue}% ${BONUS_STAT_LABELS[sel.bonusStat] || sel.bonusStat} (${fmtDuration(Math.max(0, ((sel.bonusExpiresAt || 0) - Date.now()) / 1000))})</span>` : ''}${!sel.isMine ? `<span class="text-amber-300">+${fmtNum(sel.rewardScrap)} обл.${sel.owner === 'pirate' ? ' • 💎 5–15 • 🎁 арт.' : ''}</span>` : ''}
                     </div>
                   </div>
                 </div>
@@ -4575,18 +4588,12 @@
         movedDist += Math.hypot(dx, dy);
         lastX = e.clientX;
         lastY = e.clientY;
-        const isRightBtn = (e.buttons & 2) !== 0;
-        const doPan = (galaxyCamMode === 'pan' && !isRightBtn && !e.shiftKey) || (galaxyCamMode === 'rotate' && (isRightBtn || e.shiftKey));
-        if (doPan) {
-          const panScale = orbit.radius * 0.0019;
-          const sinT = Math.sin(orbit.theta), cosT = Math.cos(orbit.theta);
-          // Move camera target along screen-right and screen-forward vectors
-          orbit.targetTx += (sinT * -dx + cosT * -dy) * panScale;
-          orbit.targetTz += (-cosT * -dx + sinT * -dy) * panScale;
-        } else {
-          orbit.targetTheta -= dx * 0.008;
-          orbit.targetPhi = Math.max(0.22, Math.min(Math.PI - 0.28, orbit.targetPhi - dy * 0.007));
-        }
+        // Flat 2D map mode: drag strictly pans left/right/up/down (no rotation around galaxy)
+        const panScale = orbit.radius * 0.0019;
+        orbit.targetTx -= dx * panScale;
+        orbit.targetTz -= dy * panScale;
+        orbit.targetTheta = 0;
+        orbit.targetPhi = 0.08;
       };
       wrap.onpointerup = (e) => {
         if (!isDragging) return;
@@ -5656,10 +5663,10 @@
                       <td class="px-3 py-3 ${i === 0 ? 'text-amber-400 font-bold' : i === 1 ? 'text-slate-200' : i === 2 ? 'text-orange-300' : 'text-slate-400'}">${i + 1}</td>
                       <td class="px-3 py-3 ${r.isMe ? 'text-emerald-300' : 'text-white'}">
                         <button type="button" data-focus-planet="${r.capitalId || ''}" class="hover:underline decoration-dotted underline-offset-2 text-left font-semibold">${r.name}</button>
-                        ${r.isMe ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/30 text-emerald-100 ml-1">Вы</span>' : '<span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-700 text-slate-300 ml-1">ИИ</span>'}
+                        ${r.isMe ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/30 text-emerald-100 ml-1">Вы</span>' : (r.isRealPlayer ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/25 border border-cyan-400/40 text-cyan-200 ml-1">ИГРОК</span>' : '<span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-700 text-slate-300 ml-1">ИИ</span>')}
                         ${r.isProtected ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-200 ml-1" title="Слабее вас в 3+ раза — нельзя атаковать">🛡 ×3</span>' : ''}
                       </td>
-                      <td class="px-3 py-3 text-right tabular-nums">${r.planets}${r.isMe ? '' : '/25'}</td>
+                      <td class="px-3 py-3 text-right tabular-nums">${r.planets}${(r.isMe || r.isRealPlayer) ? '' : '/25'}</td>
                       <td class="px-3 py-3 text-right tabular-nums text-cyan-300">${fmtNum(r.fleet)}</td>
                       <td class="px-3 py-3 text-right tabular-nums font-bold text-indigo-200">${r.playerLevel}</td>
                       <td class="px-3 py-3 text-right tabular-nums font-extrabold text-amber-200">${r.rating.toFixed(2)}</td>
@@ -7229,10 +7236,29 @@
       const myCreated = (typeof state !== 'undefined' && ((state.account && state.account.registeredAt) || state.createdAt)) || null;
       socket.emit('join', { name: getNick(), token: savedToken, createdAt: myCreated });
     });
+    const sendRealStats = () => {
+      try {
+        if (typeof state === 'undefined' || !state) return;
+        const name = (state.account && state.account.login) || state.playerName || getNick();
+        if (!name) return;
+        const planets = Array.isArray(state.planets) ? state.planets.length : 1;
+        const fleet = typeof getTotalFleet === 'function' ? Math.floor(getTotalFleet()) : 0;
+        const rating = typeof getPlayerRating === 'function' ? Number(getPlayerRating()) : 0;
+        const wins = (state.stats && state.stats.wins) || 0;
+        const level = state.emperorLevel || 1;
+        const createdAt = (state.account && state.account.registeredAt) || Date.now();
+        socket.emit('sync_stats', { name, level, planets, fleet, rating, wins, createdAt });
+      } catch (e) {}
+    };
+    window.igSyncRealStats = sendRealStats;
+    setInterval(sendRealStats, 5000);
+    setTimeout(sendRealStats, 1500);
+
     socket.on('joined', ({ token, name }) => {
       myOnlineId = token;
       localStorage.setItem('ig_mp_token', token);
       localStorage.setItem('ig_mp_name', name);
+      sendRealStats();
     });
     socket.on('state', (st) => {
       if (st.wipeVersion) {
