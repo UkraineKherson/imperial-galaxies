@@ -4593,8 +4593,8 @@
         lastY = e.clientY;
         // Flat 2D map mode: drag strictly pans left/right/up/down (no rotation around galaxy)
         const panScale = orbit.radius * 0.00165;
-        orbit.targetTx -= dx * panScale;
-        orbit.targetTz -= dy * (panScale * 1.38);
+        orbit.targetTz += dx * panScale;
+        orbit.targetTx -= dy * (panScale * 1.38);
         orbit.targetTheta = 0;
         orbit.targetPhi = 0.72;
       };
