@@ -1,0 +1,10 @@
+{
+  "name": "Император Галактик",
+  "short_name": "Император",
+  "description": "Одна планета. Бесконечная галактика. Один император.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#050918",
+  "theme_color": "#0c152e"
+}
