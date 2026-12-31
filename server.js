@@ -289,30 +289,113 @@ app.post('/api/register', async (req, res) => {
   const cleanEmail = String(email || '').trim().slice(0, 100);
   if (!cleanLogin || !cleanEmail) return res.status(400).json({ ok: false });
   pushLog(`📝 Регистрация: ${cleanLogin} (${cleanEmail})`, 'info');
-  // Optional Gmail SMTP notification via Render Environment Variables:
-  // SMTP_USER, SMTP_PASS (Gmail App Password), NOTIFY_EMAIL
+  // Add newly registered player to the live global leaderboard immediately
+  const existingByName = Object.values(world.players).find(
+    pl => String(pl.name || '').trim().toLowerCase() === cleanLogin.toLowerCase()
+  );
+  if (!existingByName) {
+    const newId = 'reg_' + crypto.randomBytes(6).toString('hex');
+    world.players[newId] = {
+      id: newId,
+      name: cleanLogin,
+      email: cleanEmail,
+      level: 1,
+      scrap: 0,
+      scrapSpent: 0,
+      wins: 0,
+      createdAt: Number(registeredAt) || Date.now(),
+      isRegistered: true
+    };
+    saveWorld();
+    if (typeof broadcastState === 'function') broadcastState();
+  }
+  const dateStr = new Date(registeredAt || Date.now()).toLocaleString('ru-RU');
+  const msgText = `Зарегистрировался новый игрок:\nЛогин: ${cleanLogin}\nEmail: ${cleanEmail}\nДата: ${dateStr}`;
   console.log('[/api/register]', cleanLogin, cleanEmail, 'env:', {
-    user: !!process.env.SMTP_USER, pass: !!process.env.SMTP_PASS, to: !!process.env.NOTIFY_EMAIL
+    resend: !!process.env.RESEND_API_KEY,
+    tg: !!(process.env.TG_BOT_TOKEN && process.env.TG_CHAT_ID),
+    to: !!process.env.NOTIFY_EMAIL,
+    smtp: !!(process.env.SMTP_USER && process.env.SMTP_PASS)
   });
-  if (process.env.SMTP_USER && process.env.SMTP_PASS && process.env.NOTIFY_EMAIL) {
+
+  let sent = false;
+
+  // 1. HTTPS Email via Resend API (WORKS on Render Free — bypasses blocked SMTP ports!)
+  // Env vars: RESEND_API_KEY, NOTIFY_EMAIL
+  if (process.env.RESEND_API_KEY && process.env.NOTIFY_EMAIL) {
     try {
-      const nodemailer = require('nodemailer');
-      const transporter = nodemailer.createTransport({
-        service: 'gmail',
-        auth: { user: process.env.SMTP_USER.trim(), pass: process.env.SMTP_PASS.replace(/\s+/g, '') }
+      const r = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${process.env.RESEND_API_KEY.trim()}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          from: (process.env.RESEND_FROM || 'Император Галактик <onboarding@resend.dev>').trim(),
+          to: [process.env.NOTIFY_EMAIL.trim()],
+          subject: `Император Галактик — новый игрок: ${cleanLogin}`,
+          text: msgText
+        })
       });
-      const info = await transporter.sendMail({
-        from: process.env.SMTP_USER.trim(),
-        to: process.env.NOTIFY_EMAIL.trim(),
-        subject: `Император Галактик — новый игрок: ${cleanLogin}`,
-        text: `Зарегистрировался новый игрок:\nЛогин: ${cleanLogin}\nEmail: ${cleanEmail}\nДата: ${new Date(registeredAt || Date.now()).toLocaleString('ru-RU')}`
-      });
-      console.log('Gmail notify SENT:', info.messageId);
+      const body = await r.text();
+      if (r.ok) {
+        console.log('Resend email SENT:', body);
+        sent = true;
+      } else {
+        console.error('Resend email failed:', r.status, body);
+      }
     } catch (err) {
-      console.error('Gmail notify failed:', err.message);
+      console.error('Resend email error:', err.message);
     }
-  } else {
-    console.warn('Gmail notify skipped: SMTP env vars missing on this service');
+  }
+
+  // 2. HTTPS Telegram Bot notification (optional, WORKS on Render Free!)
+  // Env vars: TG_BOT_TOKEN, TG_CHAT_ID
+  if (process.env.TG_BOT_TOKEN && process.env.TG_CHAT_ID) {
+    try {
+      const tgUrl = `https://api.telegram.org/bot${process.env.TG_BOT_TOKEN.trim()}/sendMessage`;
+      const tr = await fetch(tgUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          chat_id: process.env.TG_CHAT_ID.trim(),
+          text: `🚀 Император Галактик\n${msgText}`
+        })
+      });
+      const tbody = await tr.text();
+      if (tr.ok) {
+        console.log('Telegram notify SENT');
+        sent = true;
+      } else {
+        console.error('Telegram notify failed:', tr.status, tbody);
+      }
+    } catch (err) {
+      console.error('Telegram notify error:', err.message);
+    }
+  }
+
+  // 3. Fallback Gmail SMTP (only if no HTTPS provider is configured; blocked on Render Free)
+  if (!sent && !process.env.RESEND_API_KEY && !(process.env.TG_BOT_TOKEN && process.env.TG_CHAT_ID)) {
+    if (process.env.SMTP_USER && process.env.SMTP_PASS && process.env.NOTIFY_EMAIL) {
+      try {
+        const nodemailer = require('nodemailer');
+        const transporter = nodemailer.createTransport({
+          service: 'gmail',
+          auth: { user: process.env.SMTP_USER.trim(), pass: process.env.SMTP_PASS.replace(/\s+/g, '') }
+        });
+        const info = await transporter.sendMail({
+          from: process.env.SMTP_USER.trim(),
+          to: process.env.NOTIFY_EMAIL.trim(),
+          subject: `Император Галактик — новый игрок: ${cleanLogin}`,
+          text: msgText
+        });
+        console.log('Gmail notify SENT:', info.messageId);
+      } catch (err) {
+        console.error('Gmail notify failed:', err.message);
+      }
+    } else {
+      console.warn('Notify skipped: set RESEND_API_KEY+NOTIFY_EMAIL or TG_BOT_TOKEN+TG_CHAT_ID');
+    }
   }
   res.json({ ok: true });
 });
