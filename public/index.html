@@ -4120,8 +4120,8 @@
         ...state.planets.map(p => ({ ...p, isMine: true })),
         ...state.galaxyTargets.map(t => ({ ...t, isMine: false }))
       ];
-      if (!selectedGalaxyPlanetId || !allNodes.some(n => n.id === selectedGalaxyPlanetId)) {
-        selectedGalaxyPlanetId = state.planets[0].id;
+      if (selectedGalaxyPlanetId && !allNodes.some(n => n.id === selectedGalaxyPlanetId)) {
+        selectedGalaxyPlanetId = null;
       }
       if (!galaxyAttackOriginId || !state.planets.some(p => p.id === galaxyAttackOriginId)) {
         galaxyAttackOriginId = state.activePlanetId || state.planets[0].id;
