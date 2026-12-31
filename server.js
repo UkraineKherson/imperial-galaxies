@@ -404,17 +404,26 @@ const server = http.createServer(app);
 const io = new Server(server, { cors: { origin: '*' } });
 
 function publicSnapshot() {
-  const leaderboard = Object.values(world.players).map(pl => ({
-    id: pl.id,
-    name: pl.name,
-    level: pl.level,
-    planets: world.planets.filter(p => p.ownerId === pl.id).length,
-    fleet: Math.floor(world.planets.filter(p => p.ownerId === pl.id).reduce((s, p) => s + p.fleet, 0)),
-    rating: calcPlayerRating(pl),
-    wins: pl.wins || 0,
-    createdAt: pl.createdAt || null,
-    capitalId: (world.planets.find(p => p.ownerId === pl.id && p.isCapital) || {}).id || ''
-  })).sort((a, b) => b.rating - a.rating);
+  const byName = new Map();
+  Object.values(world.players).forEach(pl => {
+    const ss = pl.syncedStats || null;
+    const rec = {
+      id: pl.id,
+      name: pl.name,
+      level: ss ? Math.max(1, Math.floor(ss.level || 1)) : (pl.level || 1),
+      planets: ss ? Math.max(1, Math.floor(ss.planets || 1)) : world.planets.filter(p => p.ownerId === pl.id).length,
+      fleet: ss ? Math.max(0, Math.floor(ss.fleet || 0)) : Math.floor(world.planets.filter(p => p.ownerId === pl.id).reduce((s, p) => s + p.fleet, 0)),
+      rating: ss ? Math.max(0, Number(ss.rating || 0)) : calcPlayerRating(pl),
+      wins: ss ? Math.max(0, Math.floor(ss.wins || 0)) : (pl.wins || 0),
+      createdAt: pl.createdAt || (ss && ss.createdAt) || null,
+      capitalId: (world.planets.find(p => p.ownerId === pl.id && p.isCapital) || {}).id || ''
+    };
+    const key = String(rec.name || '').trim().toLowerCase();
+    if (!key) return;
+    const prev = byName.get(key);
+    if (!prev || rec.rating > prev.rating) byName.set(key, rec);
+  });
+  const leaderboard = Array.from(byName.values()).sort((a, b) => b.rating - a.rating);
 
   return {
     now: Date.now(),
@@ -454,6 +463,34 @@ function broadcastState() {
 }
 
 io.on('connection', (socket) => {
+  socket.on('sync_stats', (payload) => {
+    if (!payload) return;
+    const cleanName = String(payload.name || '').trim().slice(0, 32);
+    if (!cleanName) return;
+    let pl = (socket.data && socket.data.playerId && world.players[socket.data.playerId]) || null;
+    if (!pl) {
+      pl = Object.values(world.players).find(x => String(x.name || '').trim().toLowerCase() === cleanName.toLowerCase()) || null;
+    }
+    if (!pl) {
+      const id = 'sync_' + crypto.randomBytes(6).toString('hex');
+      pl = { id, name: cleanName, level: 1, scrap: 0, scrapSpent: 0, wins: 0, createdAt: Number(payload.createdAt) || Date.now() };
+      world.players[id] = pl;
+    }
+    pl.name = cleanName;
+    pl.syncedStats = {
+      level: Math.max(1, Math.floor(Number(payload.level) || 1)),
+      planets: Math.max(1, Math.floor(Number(payload.planets) || 1)),
+      fleet: Math.max(0, Math.floor(Number(payload.fleet) || 0)),
+      rating: Math.max(0, Number(payload.rating) || 0),
+      wins: Math.max(0, Math.floor(Number(payload.wins) || 0)),
+      createdAt: Number(payload.createdAt) || pl.createdAt || Date.now()
+    };
+    pl.level = pl.syncedStats.level;
+    pl.wins = pl.syncedStats.wins;
+    if (socket.data) socket.data.playerId = pl.id;
+    saveWorld();
+    broadcastState();
+  });
   socket.on('join', ({ name, token, createdAt }) => {
     const cleanName = String(name || '').trim().slice(0, 24);
     if (!cleanName) return socket.emit('err', 'Введите никнейм.');
