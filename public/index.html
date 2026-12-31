@@ -4568,7 +4568,7 @@
               const upgCost = getUpgradeCost(sel.level);
               const canUpg = state.scrap >= upgCost && !isPlanetUnderAttack(sel.id);
               return `
-                <div class="absolute bottom-24 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 sm:gap-3 pointer-events-auto select-none">
+                <div id="ig-sel-planet-panel" class="absolute z-30 flex items-center gap-2 sm:gap-3 pointer-events-auto select-none" style="left:50%;top:50%;transform:translate(-50%,-100%);will-change:left,top;">
                   <!-- LEFT 2 round golden buttons -->
                   <div class="flex flex-col gap-2 items-end">
                     <button type="button" id="btn-autocollect-10" data-dest-id="${sel.id}" class="group flex items-center gap-1.5" title="Собрать флот с 10 ближайших своих планет">
@@ -4617,7 +4617,7 @@
                 </div>
               `;
             })() : `
-              <div class="absolute bottom-24 left-3 right-16 sm:left-1/2 sm:-translate-x-1/2 sm:right-auto sm:w-[min(92vw,520px)] z-30 glass-panel rounded-2xl p-3 pr-9 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border ${selStyle.border} shadow-2xl">
+              <div id="ig-sel-planet-panel" class="absolute z-30 w-[min(90vw,460px)] glass-panel rounded-2xl p-3 pr-9 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border ${selStyle.border} shadow-2xl pointer-events-auto" style="left:50%;top:50%;transform:translate(-50%,-100%);will-change:left,top;">
                 <button type="button" id="btn-close-sel-card" class="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-slate-800/90 hover:bg-rose-600/80 border border-slate-600/50 text-slate-200 hover:text-white text-xs font-bold flex items-center justify-center z-10 transition" title="Закрыть">✕</button>
                 <div class="flex items-center gap-3 min-w-0">
                   <div class="planet-sphere w-11 h-11 sm:w-12 sm:h-12 shrink-0 shadow-lg border border-white/20" style="background: ${selStyle.sphere};"></div>
@@ -4966,6 +4966,8 @@
 
       // Hyperspace bridge tunnels connecting neighboring solar systems (debris-belt gate to gate)
       const bridgeEdges = new Set();
+      const bridgeAdj = {};
+      for (let g = 1; g <= GALAXY_COUNT; g++) bridgeAdj[g] = [];
       const gOffsets = [];
       for (let g = 1; g <= GALAXY_COUNT; g++) {
         gOffsets.push({ g, off: getGalaxyOffset(g) });
@@ -5041,8 +5043,12 @@
           scene.add(tube);
 
           // Glowing central curved hyper-rail line
-          const rail = new THREE.Line(new THREE.BufferGeometry().setFromPoints(curve.getPoints(28)), railMat);
+          const tunnelPts = curve.getPoints(20);
+          const rail = new THREE.Line(new THREE.BufferGeometry().setFromPoints(tunnelPts), railMat);
           scene.add(rail);
+          // Save exact curved tunnel path for Dijkstra flight routing
+          bridgeAdj[a.g].push({ to: b.g, dist: len, pts: tunnelPts });
+          bridgeAdj[b.g].push({ to: a.g, dist: len, pts: [...tunnelPts].reverse() });
 
           // Evenly spaced glowing ring collars aligned precisely perpendicular to the curved tangent
           const ringCount = Math.max(4, Math.min(9, Math.floor(len / 28)));
@@ -5285,42 +5291,16 @@
         const gOrig = fl.type === 'return' ? (pTarget.galaxyId || 1) : (pOrigin.galaxyId || 1);
         const gDest = fl.type === 'return' ? (pOrigin.galaxyId || 1) : (pTarget.galaxyId || 1);
 
-        // Build horizontal waypoint path through nearest debris-belt gates + sideways detour around obstacles
-        const wps = [startV.clone()];
-        if (gOrig !== gDest) {
-          const pickNearestGate = (gId, fromV, toV) => {
-            const off = getGalaxyOffset(gId);
-            const gates = getGalaxyGates(gId);
-            let bestPt = null, bestScore = Infinity;
-            gates.forEach(gt => {
-              const gx = off.x + Math.cos(gt.ang) * BELT_RX;
-              const gz = off.z + Math.sin(gt.ang) * BELT_RZ;
-              const pt = new THREE.Vector3(gx, off.y + 0.8, gz);
-              const score = fromV.distanceTo(pt) + pt.distanceTo(toV);
-              if (score < bestScore) { bestScore = score; bestPt = pt; }
-            });
-            return bestPt;
-          };
-          const exitPt = pickNearestGate(gOrig, startV, endV);
-          const entryPt = pickNearestGate(gDest, exitPt || startV, endV);
-          if (exitPt) wps.push(exitPt);
-          if (entryPt) wps.push(entryPt);
-        }
-        wps.push(endV.clone());
-
-        // Subdivide each segment horizontally and nudge sideways around planets & giant asteroids (no high vertical arch!)
+        // Helper: steer horizontally around planets & giant asteroids inside a galaxy
         const obstacles = [];
         allGiantAsteroids.forEach(a => obstacles.push({ x: a.x, z: a.z, r: a.r + 3.8 }));
         allPlanetsRef.forEach(p => {
           if (p.id === pOrigin.id || p.id === pTarget.id) return;
-          obstacles.push({ x: p._wp.x, z: p._wp.z, r: 4.5 });
+          obstacles.push({ x: p._wp.x, z: p._wp.z, r: 4.2 });
         });
-
-        const pathPts = [wps[0]];
-        for (let s = 0; s < wps.length - 1; s++) {
-          const a = wps[s], b = wps[s + 1];
+        function appendDetourSegment(outPts, a, b) {
           const segLen = a.distanceTo(b);
-          const steps = Math.min(8, Math.max(2, Math.round(segLen / 38)));
+          const steps = Math.min(6, Math.max(2, Math.round(segLen / 35)));
           const dirX = (b.x - a.x) / Math.max(0.001, segLen);
           const dirZ = (b.z - a.z) / Math.max(0.001, segLen);
           const perpX = -dirZ, perpZ = dirX;
@@ -5328,7 +5308,7 @@
             const u = k / steps;
             let px = a.x + (b.x - a.x) * u;
             let pz = a.z + (b.z - a.z) * u;
-            const py = a.y + (b.y - a.y) * u + 0.6;
+            const py = a.y + (b.y - a.y) * u + 0.5;
             for (const ob of obstacles) {
               const dx = px - ob.x, dz = pz - ob.z;
               const d = Math.hypot(dx, dz);
@@ -5339,12 +5319,61 @@
                 pz += perpZ * side * push;
               }
             }
-            pathPts.push(new THREE.Vector3(px, py, pz));
+            outPts.push(new THREE.Vector3(px, py, pz));
           }
-          pathPts.push(b);
+          outPts.push(b.clone());
         }
+
+        // Dijkstra shortest path across actual curved hyperspace bridge tunnels!
+        function findTunnelChain(srcG, dstG) {
+          if (srcG === dstG) return [];
+          const dist = {}, prev = {}, visited = new Set();
+          for (let g = 1; g <= GALAXY_COUNT; g++) dist[g] = Infinity;
+          dist[srcG] = 0;
+          while (true) {
+            let u = null, best = Infinity;
+            for (let g = 1; g <= GALAXY_COUNT; g++) {
+              if (!visited.has(g) && dist[g] < best) { best = dist[g]; u = g; }
+            }
+            if (u === null || u === dstG) break;
+            visited.add(u);
+            (bridgeAdj[u] || []).forEach(edge => {
+              const nd = dist[u] + edge.dist;
+              if (nd < dist[edge.to]) {
+                dist[edge.to] = nd;
+                prev[edge.to] = { from: u, edge };
+              }
+            });
+          }
+          if (!prev[dstG]) return [];
+          const chain = [];
+          let cur = dstG;
+          while (cur !== srcG && prev[cur]) {
+            chain.unshift(prev[cur].edge);
+            cur = prev[cur].from;
+          }
+          return chain;
+        }
+
+        const pathPts = [startV.clone()];
+        let cursor = startV.clone();
+        const tunnelChain = findTunnelChain(gOrig, gDest);
+        tunnelChain.forEach(edge => {
+          const pts = edge.pts;
+          if (!pts || pts.length < 2) return;
+          // Inside galaxy: fly smoothly around asteroids/planets to tunnel entrance
+          appendDetourSegment(pathPts, cursor, pts[0]);
+          // Inside tunnel: follow EVERY curved tunnel point down the center!
+          for (let ti = 1; ti < pts.length; ti++) {
+            pathPts.push(pts[ti].clone());
+          }
+          cursor = pts[pts.length - 1].clone();
+        });
+        appendDetourSegment(pathPts, cursor, endV);
+
         const curve = new THREE.CatmullRomCurve3(pathPts);
-        const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(curve.getPoints(48)), new THREE.LineBasicMaterial({ color: fl.type === 'transfer' ? 0x34d399 : (fl.type === 'return' ? 0x22d3ee : 0xfb7185), transparent: true, opacity: 0.65 }));
+        const lineSegs = Math.min(180, Math.max(48, pathPts.length * 4));
+        const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(curve.getPoints(lineSegs)), new THREE.LineBasicMaterial({ color: fl.type === 'transfer' ? 0x34d399 : (fl.type === 'return' ? 0x22d3ee : 0xfb7185), transparent: true, opacity: 0.72 }));
         scene.add(line);
         const ship = createSpaceshipMesh(fl.type);
         ship.scale.setScalar(1.35);
@@ -5572,6 +5601,26 @@
             lr.el.style.top = `${(-tempV.y * 0.5 + 0.5) * ch}px`;
           }
         });
+        // Anchor selected planet action panel right ABOVE the selected planet on screen
+        const selPanelEl = document.getElementById('ig-sel-planet-panel');
+        if (selPanelEl && selectedGalaxyPlanetId) {
+          const sNode = state.planets.find(p => p.id === selectedGalaxyPlanetId) || state.galaxyTargets.find(t => t.id === selectedGalaxyPlanetId);
+          if (sNode) {
+            const sw = getWorldPos(sNode);
+            tempV.set(sw.x, sw.y + (sNode.isCapital ? 3.2 : 1.6), sw.z).project(camera);
+            if (tempV.z <= 1) {
+              const rawX = (tempV.x * 0.5 + 0.5) * cw;
+              const rawY = (-tempV.y * 0.5 + 0.5) * ch - 26;
+              const pw = selPanelEl._pw || (selPanelEl._pw = selPanelEl.offsetWidth || 320);
+              const ph = selPanelEl._ph || (selPanelEl._ph = selPanelEl.offsetHeight || 110);
+              const halfW = pw / 2 + 8;
+              const clampedX = Math.max(halfW, Math.min(cw - halfW, rawX));
+              const clampedY = Math.max(ph + 74, Math.min(ch - 82, rawY));
+              selPanelEl.style.left = `${clampedX}px`;
+              selPanelEl.style.top = `${clampedY}px`;
+            }
+          }
+        }
         // Planet labels with screen-space anti-overlap (zero text-on-text collisions)
         const placedBoxes = [];
         // Keep rocket timers in placedBoxes too so planet names never overlap flight timers
