@@ -1356,6 +1356,7 @@
     }
     function wipeGameKeepVault(newWipeVersion) {
       try { saveAccountVault(); } catch (e) {}
+      window.__igWipeInProgress = true;
       const keepKeys = [
         VAULT_STORAGE_KEY,
         VAULT_LAST_LOGIN_KEY,
@@ -2283,6 +2284,7 @@
     }
 
     function saveState() {
+      if (window.__igWipeInProgress) return;
       state.lastSavedAt = Date.now();
       StorageAdapter.save(state);
       if (typeof saveAccountVault === 'function') saveAccountVault();
@@ -7474,6 +7476,7 @@
           const hasOldSave = Object.keys(localStorage).some(
             k => k !== 'ig_mp_token' && k !== 'ig_mp_name' && k !== 'ig_wipe_version' && k !== 'ig_account_vaults' && k !== 'ig_last_account_login' && k !== 'ig_clans_vault'
           );
+          window.__igWipeInProgress = true;
           if (typeof window.igWipeGameKeepVault === 'function') {
             window.igWipeGameKeepVault(serverWv);
           } else {
