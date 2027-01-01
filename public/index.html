@@ -160,6 +160,109 @@
       backdrop-filter: blur(8px);
     }
 
+    /* Royal Navy & Ornate Gold (AoS-style menus & battle reports) */
+    .ig-aos-modal {
+      position: relative;
+      border-radius: 18px;
+      border: 2px solid #d4a64a;
+      background: linear-gradient(180deg, #0f224d 0%, #0a1738 55%, #071026 100%);
+      box-shadow: 0 18px 50px rgba(0, 0, 0, 0.72), 0 0 28px rgba(212, 166, 74, 0.22), inset 0 1px 0 rgba(229, 193, 106, 0.35);
+      color: #f8fafc;
+    }
+    .ig-aos-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      border-radius: 12px;
+      border: 1.5px solid rgba(212, 166, 74, 0.72);
+      background: linear-gradient(180deg, #112655 0%, #091635 100%);
+      padding: 8px 12px;
+      box-shadow: inset 0 1px 0 rgba(229, 193, 106, 0.28);
+    }
+    .ig-aos-close {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      border: 2px solid #e5c16a;
+      background: linear-gradient(180deg, #dc2626 0%, #991b1b 100%);
+      color: #fff;
+      font-weight: 900;
+      font-size: 16px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      cursor: pointer;
+      box-shadow: 0 3px 10px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+      transition: transform .12s ease, filter .12s ease;
+    }
+    .ig-aos-close:hover { filter: brightness(1.12); }
+    .ig-aos-close:active { transform: scale(0.94); }
+    .ig-aos-card {
+      border-radius: 12px;
+      border: 1px solid rgba(212, 166, 74, 0.38);
+      background: linear-gradient(180deg, rgba(16, 34, 77, 0.88) 0%, rgba(8, 18, 44, 0.94) 100%);
+      box-shadow: inset 0 1px 0 rgba(229, 193, 106, 0.14);
+    }
+    .ig-aos-tab {
+      border-radius: 9999px;
+      padding: 6px 12px;
+      font-size: 11px;
+      font-weight: 800;
+      border: 1px solid transparent;
+      color: #cbd5e1;
+      background: transparent;
+      white-space: nowrap;
+      transition: all .14s ease;
+      cursor: pointer;
+    }
+    .ig-aos-tab:hover { color: #fef3c7; background: rgba(255, 255, 255, 0.06); }
+    .ig-aos-tab.active {
+      background: linear-gradient(180deg, #214087 0%, #112454 100%);
+      border-color: #e5c16a;
+      color: #fef3c7;
+      box-shadow: 0 0 12px rgba(212, 166, 74, 0.22), inset 0 1px 0 rgba(255, 236, 179, 0.35);
+    }
+    .ig-aos-gold-btn {
+      border-radius: 10px;
+      border: 1.5px solid #f7dc8d;
+      background: linear-gradient(180deg, #e5c16a 0%, #c6912f 58%, #9b6c19 100%);
+      color: #170f02;
+      font-weight: 900;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.48), inset 0 1px 0 rgba(255, 248, 220, 0.65);
+      transition: transform .12s ease, filter .12s ease;
+      cursor: pointer;
+    }
+    .ig-aos-gold-btn:hover { filter: brightness(1.08); }
+    .ig-aos-gold-btn:active { transform: scale(0.96); }
+    .ig-aos-row {
+      border-radius: 10px;
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      background: rgba(9, 20, 48, 0.78);
+      padding: 8px 10px;
+      cursor: pointer;
+      transition: border-color .12s ease, background .12s ease;
+      text-align: left;
+      width: 100%;
+    }
+    .ig-aos-row:hover { border-color: rgba(212, 166, 74, 0.55); background: rgba(18, 36, 82, 0.88); }
+    .ig-aos-row.active {
+      border-color: #e5c16a;
+      background: linear-gradient(90deg, rgba(30, 58, 122, 0.92) 0%, rgba(14, 29, 66, 0.94) 100%);
+      box-shadow: 0 0 0 1px rgba(229, 193, 106, 0.35), inset 3px 0 0 #e5c16a;
+    }
+    button, a, select, input[type="range"], [role="button"] {
+      touch-action: manipulation;
+      -webkit-tap-highlight-color: transparent;
+    }
+    .ig-aos-stat {
+      border-radius: 10px;
+      border: 1px solid rgba(212, 166, 74, 0.28);
+      background: rgba(6, 14, 34, 0.78);
+      padding: 8px 10px;
+    }
+
   </style>
   <meta name="mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
@@ -549,6 +652,100 @@
         fleet: Math.round(base.fleet + extra * 6 + Math.pow(extra, 1.3) * 1.5)
       };
     }
+    // =========================================================================
+    // 2.1. ENERGY SYSTEM (80 max per 24h => 3.33 energy/h => 1 energy every 18 min)
+    // =========================================================================
+    const IG_MAX_ENERGY = 80;
+    const IG_ENERGY_REGEN_MS = (24 * 60 * 60 * 1000) / IG_MAX_ENERGY; // 1,080,000 ms = 18 min per 1 energy
+    const IG_PIRATE_ENERGY_COST = 10;
+    const IG_BH_ENERGY_COST = 20;
+
+    function ensureEnergy() {
+      if (typeof state === 'undefined' || !state) return;
+      const now = Date.now();
+      if (typeof state.energy !== 'number' || !Number.isFinite(state.energy)) {
+        state.energy = IG_MAX_ENERGY;
+        state.energyUpdatedAt = now;
+        return;
+      }
+      if (!state.energyUpdatedAt || !Number.isFinite(state.energyUpdatedAt)) {
+        state.energyUpdatedAt = now;
+      }
+      if (state.energy >= IG_MAX_ENERGY) {
+        state.energy = IG_MAX_ENERGY;
+        state.energyUpdatedAt = now;
+        return;
+      }
+      const elapsed = Math.max(0, now - state.energyUpdatedAt);
+      const gained = Math.floor(elapsed / IG_ENERGY_REGEN_MS);
+      if (gained > 0) {
+        state.energy = Math.min(IG_MAX_ENERGY, state.energy + gained);
+        state.energyUpdatedAt = state.energy >= IG_MAX_ENERGY
+          ? now
+          : (state.energyUpdatedAt + gained * IG_ENERGY_REGEN_MS);
+      }
+    }
+    function getEnergy() { ensureEnergy(); return Math.floor(state.energy || 0); }
+    function getEnergyNextSec() {
+      ensureEnergy();
+      if ((state.energy || 0) >= IG_MAX_ENERGY) return 0;
+      const elapsed = Math.max(0, Date.now() - (state.energyUpdatedAt || Date.now()));
+      return Math.max(1, Math.ceil((IG_ENERGY_REGEN_MS - elapsed) / 1000));
+    }
+    function spendEnergy(amount, label = 'атака') {
+      ensureEnergy();
+      const cost = Math.max(0, Math.floor(amount || 0));
+      if (cost <= 0) return true;
+      if ((state.energy || 0) < cost) {
+        const wait = typeof fmtDuration === 'function' ? fmtDuration(getEnergyNextSec()) : '';
+        showToast('Недостаточно энергии', `Нужно ⚡${cost} (${label}). Сейчас: ⚡${Math.floor(state.energy || 0)}/${IG_MAX_ENERGY}${wait ? ` • +1 через ${wait}` : ''}.`, 'gold');
+        return false;
+      }
+      state.energy = Math.max(0, state.energy - cost);
+      if (state.energy < IG_MAX_ENERGY && !state.energyUpdatedAt) state.energyUpdatedAt = Date.now();
+      return true;
+    }
+
+    function ensureMeteorites() {
+      if (typeof state === 'undefined' || !state) return;
+      if (!Array.isArray(state.meteorites)) state.meteorites = [];
+    }
+    function crackMeteoriteBox(metId) {
+      ensureMeteorites();
+      const idx = state.meteorites.findIndex(m => m.id === metId);
+      if (idx === -1) return;
+      const met = state.meteorites.splice(idx, 1)[0];
+      const fakeExp = { name: met.expName || 'Метеорит', chances: met.chances || { common: 70, rare: 24, legendary: 6 } };
+      const item = rollExpeditionItem(fakeExp);
+      state.inventory.unshift(item);
+      const rInfo = GAME_CONFIG.rarities[item.rarity];
+      const cInfo = GAME_CONFIG.categories[item.category];
+      logEvent('loot', `☄️ Разбит метеорит «${met.name}»! Выпала вещь: ${item.name} (${rInfo.name}, ${cInfo.short} +${getItemBonus(item)}%).`);
+      SoundFX.loot();
+      showToast('Метеорит разбит!', `${item.name} • ${rInfo.name} • ${cInfo.short} +${getItemBonus(item)}%`, item.rarity === 'legendary' ? 'red' : item.rarity === 'rare' ? 'green' : 'cyan');
+      saveState();
+      renderView();
+    }
+    function crackAllMeteorites() {
+      ensureMeteorites();
+      if (state.meteorites.length === 0) return;
+      const count = state.meteorites.length;
+      const got = { common: 0, rare: 0, legendary: 0 };
+      while (state.meteorites.length > 0) {
+        const met = state.meteorites.shift();
+        const fakeExp = { name: met.expName || 'Метеорит', chances: met.chances || { common: 70, rare: 24, legendary: 6 } };
+        const item = rollExpeditionItem(fakeExp);
+        state.inventory.unshift(item);
+        got[item.rarity] = (got[item.rarity] || 0) + 1;
+      }
+      const sum = `обычн.: ${got.common}, редк.: ${got.rare}, лег.: ${got.legendary}`;
+      logEvent('loot', `☄️ Разбито метеоритов: ${count} (${sum}).`);
+      SoundFX.loot();
+      showToast(`Разбито метеоритов: ${count}`, sum, got.legendary > 0 ? 'red' : 'green');
+      saveState();
+      renderView();
+    }
+
     function getUpgradeCost(level) {
       if (GAME_CONFIG.levelUpgradeCosts[level]) return GAME_CONFIG.levelUpgradeCosts[level];
       const base = GAME_CONFIG.levelUpgradeCosts[10];
@@ -600,8 +797,8 @@
     // =========================================================================
     const GALAXY_ISLAND_COUNT = 120; // Planets in Galaxy #1 (and ~100 in each neighbor galaxy)
     const GALAXY_COUNT = 30;
-    const GALAXY_BELT_RX = 252; // 1.5x larger than previous 168 (225 * 1.12)
-    const GALAXY_BELT_RZ = 207; // 1.5x larger than previous 138 (225 * 0.92)
+    const GALAXY_BELT_RX = 378; // 1.5x larger than 252
+    const GALAXY_BELT_RZ = 310; // 1.5x larger than 207
     const GALAXY_NAMES = [
       'Остров Ориона', 'Архипелаг Лиры', 'Предел Веги', 'Пояс Феникса', 'Сектор Драко',
       'Туманность Крио', 'Бастион Кроноса', 'Рубеж Альта', 'Звезда Нова', 'Кольцо Солис',
@@ -612,31 +809,31 @@
     ];
     const GALAXY_OFFSETS = (() => {
       const offs = { 1: { x: 0, y: 0, z: 0 } };
-      // Ring 1: galaxies 2..7 around center (radius 620 for 1.5x enlarged islands)
+      // Ring 1: galaxies 2..7 around center (radius 930 for 378x310 islands)
       for (let i = 0; i < 6; i++) {
         const a = (i / 6) * Math.PI * 2;
         offs[2 + i] = {
-          x: Math.round(Math.cos(a) * 620),
-          y: Math.round(Math.sin(i * 1.9) * 24),
-          z: Math.round(Math.sin(a) * 620)
+          x: Math.round(Math.cos(a) * 930),
+          y: Math.round(Math.sin(i * 1.9) * 28),
+          z: Math.round(Math.sin(a) * 930)
         };
       }
-      // Ring 2: galaxies 8..19 around Ring 1 (radius 1220, non-overlapping)
+      // Ring 2: galaxies 8..19 around Ring 1 (radius 1830, non-overlapping)
       for (let i = 0; i < 12; i++) {
         const a = (i / 12) * Math.PI * 2 + 0.24;
         offs[8 + i] = {
-          x: Math.round(Math.cos(a) * 1220),
-          y: Math.round(Math.cos(i * 1.7) * 32),
-          z: Math.round(Math.sin(a) * 1220)
+          x: Math.round(Math.cos(a) * 1830),
+          y: Math.round(Math.cos(i * 1.7) * 38),
+          z: Math.round(Math.sin(a) * 1830)
         };
       }
-      // Ring 3: galaxies 20..30 around Ring 2 (radius 1840, non-overlapping)
+      // Ring 3: galaxies 20..30 around Ring 2 (radius 2760, non-overlapping)
       for (let i = 0; i < 11; i++) {
         const a = (i / 11) * Math.PI * 2 + 0.14;
         offs[20 + i] = {
-          x: Math.round(Math.cos(a) * 1840),
-          y: Math.round(Math.sin(i * 1.5) * 38),
-          z: Math.round(Math.sin(a) * 1840)
+          x: Math.round(Math.cos(a) * 2760),
+          y: Math.round(Math.sin(i * 1.5) * 44),
+          z: Math.round(Math.sin(a) * 2760)
         };
       }
       return offs;
@@ -652,8 +849,8 @@
       let lz = node.z3 || 0;
       // Keep every planet strictly INSIDE the enlarged debris belt ellipse
       const eR = Math.hypot(lx / GALAXY_BELT_RX, lz / GALAXY_BELT_RZ);
-      if (eR > 0.78) {
-        const sc = 0.78 / eR;
+      if (eR > 0.88) {
+        const sc = 0.88 / eR;
         lx *= sc;
         lz *= sc;
       }
@@ -668,19 +865,25 @@
     ];
 
     function randomPointInIsland(existing, minR, maxR, maxY, minDist) {
-      for (let attempt = 0; attempt < 40; attempt++) {
+      const rx = GALAXY_BELT_RX * 0.85;
+      const rz = GALAXY_BELT_RZ * 0.85;
+      const effMin = Math.max(0, Math.min(0.45, (minR || 0) / Math.max(1, GALAXY_BELT_RX)));
+      const effMax = Math.max(effMin + 0.15, Math.min(1.0, (maxR || GALAXY_BELT_RX * 0.85) / Math.max(1, GALAXY_BELT_RX * 0.85)));
+      const effDist = Math.max(12, minDist || 22);
+      for (let attempt = 0; attempt < 60; attempt++) {
         const angle = Math.random() * Math.PI * 2;
-        const armBias = Math.sin(angle * 3) * 4.5;
-        const r = Math.min(maxR, Math.max(minR, minR + Math.sqrt(Math.random()) * (maxR - minR) + armBias * 0.35));
-        const x3 = +(Math.cos(angle) * r * 1.12).toFixed(2);
-        const z3 = +(Math.sin(angle) * r * 0.92).toFixed(2);
+        const u = Math.sqrt(effMin * effMin + Math.random() * (effMax * effMax - effMin * effMin));
+        const x3 = +(Math.cos(angle) * rx * u).toFixed(2);
+        const z3 = +(Math.sin(angle) * rz * u).toFixed(2);
         const y3 = +((Math.random() - 0.5) * 2 * maxY).toFixed(2);
-        const tooClose = existing.some(p => Math.hypot((p.x3 || 0) - x3, (p.z3 || 0) - z3) < minDist);
-        if (!tooClose) return { x3, y3, z3, r };
+        const tooClose = existing.some(p => Math.hypot((p.x3 || 0) - x3, (p.z3 || 0) - z3) < effDist);
+        if (!tooClose) return { x3, y3, z3, r: Math.hypot(x3, z3) };
       }
       const angle = Math.random() * Math.PI * 2;
-      const r = (minR + maxR) / 2;
-      return { x3: +(Math.cos(angle) * r).toFixed(2), y3: +((Math.random() - 0.5) * maxY).toFixed(2), z3: +(Math.sin(angle) * r).toFixed(2), r };
+      const u = Math.sqrt(Math.random()) * effMax;
+      const x3 = +(Math.cos(angle) * rx * u).toFixed(2);
+      const z3 = +(Math.sin(angle) * rz * u).toFixed(2);
+      return { x3, y3: +((Math.random() - 0.5) * 2 * maxY).toFixed(2), z3, r: Math.hypot(x3, z3) };
     }
 
     function generateSingleGalaxyTargets(galaxyId, totalCount) {
@@ -698,23 +901,21 @@
         const isCapital = capPos !== -1;
 
         let minR, maxR, maxY, level, isEmpty;
+        minR = hasTerra ? 26 : 0;
+        maxR = GALAXY_BELT_RX * 0.84;
+        maxY = 18;
+        isEmpty = true;
         if (i < 22) {
-          minR = hasTerra ? 33 : 12; maxR = 78; maxY = 9;
           level = 1;
-          isEmpty = true;
         } else if (i < Math.floor(toGen * 0.62)) {
-          minR = 75; maxR = 150; maxY = 14;
           const roll = Math.random();
           level = roll < 0.45 ? 1 : (roll < 0.80 ? 2 : 3);
-          isEmpty = true;
         } else {
-          minR = 144; maxR = 228; maxY = 19;
           const roll = Math.random();
           level = roll < 0.25 ? 2 : (roll < 0.55 ? 3 : (roll < 0.80 ? 4 : (roll < 0.94 ? 5 : 6)));
-          isEmpty = true;
         }
 
-        const pos = randomPointInIsland(placed, minR, maxR, maxY, 18.6);
+        const pos = randomPointInIsland(placed, minR, maxR, maxY, 24);
         placed.push(pos);
 
         const prefix = SECTOR_PREFIXES[i % SECTOR_PREFIXES.length];
@@ -1576,6 +1777,30 @@
         });
         state._galaxyScaled15 = true;
       }
+      // One-time uniform random redistribution across enlarged 378x310 galaxies (fixes empty center / ring clumping on old saves)
+      if (!state._galaxyRedistV2) {
+        const byGal = {};
+        state.planets.forEach(p => {
+          if (p._global) return;
+          const g = p.galaxyId || 1;
+          if (!byGal[g]) byGal[g] = [];
+          byGal[g].push({ x3: p.x3 || 0, z3: p.z3 || 0 });
+        });
+        state.galaxyTargets.forEach(t => {
+          if (t._global) return;
+          const g = t.galaxyId || 1;
+          if (!byGal[g]) byGal[g] = [];
+          const hasCap = g === 1;
+          const pos = randomPointInIsland(byGal[g], hasCap ? 26 : 0, GALAXY_BELT_RX * 0.84, 18, 24);
+          t.x3 = pos.x3;
+          t.y3 = pos.y3;
+          t.z3 = pos.z3;
+          t.x = Math.max(4, Math.min(96, Math.round(50 + pos.x3 * (44 / GALAXY_BELT_RX))));
+          t.y = Math.max(4, Math.min(96, Math.round(50 + pos.z3 * (44 / GALAXY_BELT_RZ))));
+          byGal[g].push(pos);
+        });
+        state._galaxyRedistV2 = true;
+      }
       const existingGalaxyIds = new Set(state.galaxyTargets.map(t => t.galaxyId));
       const needsAllGalaxies = existingGalaxyIds.size < GALAXY_COUNT;
       if (needsAllGalaxies) {
@@ -1608,9 +1833,12 @@
     // Formatting utilities
     function fmtNum(n) {
       n = Math.floor(Number(n) || 0);
-      if (n >= 1e9) return (n / 1e9).toFixed(2).replace(/\.00$/, '') + 'B';
-      if (n >= 1e6) return (n / 1e6).toFixed(2).replace(/\.00$/, '') + 'M';
-      if (n >= 10000) return (n / 1e3).toFixed(1).replace(/\.0$/, '') + 'K';
+      const neg = n < 0 ? '-' : '';
+      const a = Math.abs(n);
+      if (a >= 1e12) return neg + (a / 1e12).toFixed(2).replace(/\.?0+$/, '') + 'Т';
+      if (a >= 1e9) return neg + (a / 1e9).toFixed(2).replace(/\.?0+$/, '') + 'г';
+      if (a >= 1e6) return neg + (a / 1e6).toFixed(2).replace(/\.?0+$/, '') + 'м';
+      if (a >= 10000) return neg + (a / 1e3).toFixed(1).replace(/\.0$/, '') + 'к';
       return n.toLocaleString('ru-RU');
     }
     function fmtDuration(sec) {
@@ -1919,17 +2147,11 @@
     window.igSetGameLang = setGameLang;
     window.igApplyGameLanguage = applyGameLanguage;
 
-    // Observe DOM changes so every tab, modal, toast, and chat line translates promptly
+    // Translate once on load only (disabled continuous MutationObserver to eliminate lag & RU/EN flicker)
     try {
-      const _igObs = new MutationObserver(() => {
-        if (!_igLangBusy && getGameLang() !== 'ru') scheduleGameLangApply();
-      });
-      if (document.body) {
-        _igObs.observe(document.body, { childList: true, subtree: true });
-      } else {
+      if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', () => {
-          _igObs.observe(document.body, { childList: true, subtree: true });
-          if (getGameLang() !== 'ru') applyGameLanguage();
+          if (getGameLang() !== 'ru') setTimeout(applyGameLanguage, 200);
         });
       }
     } catch (e) {}
@@ -2407,6 +2629,11 @@
       renderView();
     }
     function showToast(title, body = '', tone = 'cyan') {
+      // Suppress noisy ambient/bot notifications (everything is kept inside Mail & Reports)
+      const _tStr = String(title || '') + ' ' + String(body || '');
+      if (/разведка|разведчик|бот |атакует|щит отразил|сканирован|мультискаут|отчёт разведки|обнаружена/i.test(_tStr)) {
+        return;
+      }
       const wrap = document.getElementById('toast-container');
       const tones = {
         cyan:    'border-cyan-400/50 bg-space-900/95 text-cyan-100',
@@ -2428,78 +2655,257 @@
 
     // Modal helper
     let __igMailTab = 'all';
-    function openMailPopupModal(tabOverride) {
-      if (tabOverride) __igMailTab = tabOverride;
+    let __igMailSelectedId = null;
+
+    function _classifyMailEv(ev) {
+      const rep = ev && ev.report;
+      const txt = String((ev && ev.text) || '');
+      const kind = rep && rep.kind ? String(rep.kind) : '';
+      if (kind === 'scout' || /отчёт разведки|разведка|просканировал/i.test(txt)) return 'scouts';
+      if (kind === 'pirate' || kind === 'blackhole' || ev.type === 'loot' || ev.type === 'exp' || /пират|чёрн.*дыр|экспедиц|метеорит|артефакт/i.test(txt)) return 'pve';
+      if (kind === 'defense' || /оборона|потеря планеты|отбили атаку/i.test(txt)) return 'defense';
+      if (kind === 'victory' || kind === 'defeat' || ev.type === 'victory' || ev.type === 'defeat' || /победа|поражение|захвачен/i.test(txt)) return 'attacks';
+      return 'other';
+    }
+
+    function _getMailBadge(ev) {
+      const rep = ev && ev.report;
+      const txt = String((ev && ev.text) || '');
+      const cat = _classifyMailEv(ev);
+      if (cat === 'scouts') return { label: 'Разведано', cls: 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200', titleCls: 'text-cyan-200' };
+      if (ev.type === 'victory' || (rep && (rep.win === true || rep.kind === 'victory' || rep.kind === 'defense' || rep.kind === 'pirate' || rep.kind === 'blackhole'))) {
+        return { label: 'Победа', cls: 'bg-emerald-500/20 border-emerald-400/55 text-emerald-200', titleCls: 'text-emerald-300' };
+      }
+      if (ev.type === 'defeat' || (rep && (rep.win === false || rep.kind === 'defeat'))) {
+        return { label: 'Поражение', cls: 'bg-rose-500/20 border-rose-400/55 text-rose-200', titleCls: 'text-rose-300' };
+      }
+      if (cat === 'pve' || /метеорит|артефакт|награда/i.test(txt)) {
+        return { label: 'Добыча', cls: 'bg-amber-500/20 border-amber-400/55 text-amber-200', titleCls: 'text-amber-200' };
+      }
+      return { label: 'Событие', cls: 'bg-slate-500/20 border-slate-400/40 text-slate-200', titleCls: 'text-amber-100' };
+    }
+
+    function _getMailTitle(ev) {
+      if (ev && ev.report && ev.report.target) return String(ev.report.target);
+      const t = String((ev && ev.text) || '').replace(/^[⚔️🏆💔🎁📩🔭☠️🕳️☄️⚠️🛡️⭐\s]+/, '');
+      return t.length > 34 ? t.slice(0, 34) + '…' : (t || 'Отчёт');
+    }
+
+    function openFullBattleReportModal(evId) {
+      const allEv = Array.isArray(state.events) ? state.events : [];
+      const ev = allEv.find(e => e && e.id === evId);
+      if (!ev) return openMailPopupModal();
+      const rep = ev.report || {};
+      const badge = _getMailBadge(ev);
+      const cat = _classifyMailEv(ev);
+      const tVal = ev.time || ev.ts;
+      const tStr = tVal ? new Date(tVal).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
+      const isDef = cat === 'defense';
+      const atkName = isDef ? (rep.enemy || 'Противник') : (state.playerName || 'Император');
+      const defName = isDef ? (state.playerName || 'Император') : (rep.enemy || (rep.kind === 'pirate' ? 'Пираты' : (rep.kind === 'blackhole' ? 'Чёрная дыра' : 'Гарнизон')));
+      const pLost = Number(rep.lost || 0);
+      const eKilled = Number(rep.killed || 0);
+      const sent = Number(rep.sent || (pLost + Number(rep.survivors || 0)) || 0);
+      const surv = Number(rep.survivors != null ? rep.survivors : Math.max(0, sent - pLost));
+      const scrapLoot = Number(rep.scrap != null ? rep.scrap : (rep.gold || 0));
+      const xpGain = Number(rep.xp || 0);
+      const myBon = typeof getBonuses === 'function' ? getBonuses() : { attack: 0, defense: 0, lootAttack: 0, lootDefense: 0 };
+      const atkPct = Math.round(myBon.attack || 0);
+      const defPct = Math.round(myBon.defense || 0);
+
+      openModal(`
+        <div class="ig-aos-modal p-3 sm:p-4 w-full max-w-2xl mx-auto">
+          <div class="ig-aos-header mb-3">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <button type="button" id="btn-rep-back" class="px-2.5 py-1.5 rounded-lg border border-[#d4a64a]/60 bg-[#0d1f47] hover:bg-[#16306b] text-amber-100 text-xs font-extrabold shrink-0">← Назад</button>
+              <div class="min-w-0">
+                <div class="flex items-center gap-2">
+                  <h3 class="text-sm sm:text-base font-extrabold text-amber-100 truncate">Подробный отчёт</h3>
+                  <span class="px-2 py-0.5 rounded-full border text-[10px] font-extrabold ${badge.cls}">${badge.label}</span>
+                </div>
+                <div class="text-[10px] text-slate-400 truncate">${rep.target || _getMailTitle(ev)}${tStr ? ' • ' + tStr : ''}</div>
+              </div>
+            </div>
+            <button type="button" id="btn-rep-close" class="ig-aos-close" title="Закрыть">✕</button>
+          </div>
+
+          <div class="ig-aos-card p-3 mb-3 text-xs text-slate-100 leading-relaxed">${String(ev.text || '').replace(/\s*•?\s*Трофей:\s*\+?[^•.]+(?:\.|(?=•)|$)/gi, '').replace(/\s*•\s*$/, '')}</div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 mb-3">
+            <div class="ig-aos-card p-3">
+              <div class="flex items-center justify-between border-b border-[#d4a64a]/25 pb-1.5 mb-2">
+                <span class="text-[11px] font-black uppercase tracking-wider text-amber-200">⚔️ Атакующий</span>
+                <span class="text-[11px] font-bold text-white truncate max-w-[140px]">${atkName}</span>
+              </div>
+              <div class="space-y-1.5 text-xs">
+                ${!isDef && sent > 0 ? `<div class="flex justify-between"><span class="text-slate-400">Отправлено:</span><strong class="text-white">${fmtNum(sent)}</strong></div>` : ''}
+                <div class="flex justify-between"><span class="text-slate-400">Потеряно:</span><strong class="text-rose-300">${fmtNum(isDef ? eKilled : pLost)}</strong></div>
+                <div class="flex justify-between"><span class="text-slate-400">Выжило:</span><strong class="text-emerald-300">${isDef ? '—' : fmtNum(surv)}</strong></div>
+              </div>
+            </div>
+            <div class="ig-aos-card p-3">
+              <div class="flex items-center justify-between border-b border-[#d4a64a]/25 pb-1.5 mb-2">
+                <span class="text-[11px] font-black uppercase tracking-wider text-cyan-200">🛡️ Защитник</span>
+                <span class="text-[11px] font-bold text-white truncate max-w-[140px]">${defName}</span>
+              </div>
+              <div class="space-y-1.5 text-xs">
+                <div class="flex justify-between"><span class="text-slate-400">Потеряно:</span><strong class="text-rose-300">${fmtNum(isDef ? pLost : eKilled)}</strong></div>
+                <div class="flex justify-between"><span class="text-slate-400">Оборона бонус:</span><strong class="text-cyan-200">${isDef ? '+' + defPct + '%' : (rep.defPct != null ? '+' + rep.defPct + '%' : '—')}</strong></div>
+                <div class="flex justify-between"><span class="text-slate-400">Цель:</span><strong class="text-amber-100 truncate max-w-[130px]">${rep.target || '—'}</strong></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div class="ig-aos-card p-3">
+              <div class="text-[11px] font-black uppercase tracking-wider text-amber-200 mb-2">Детали боя</div>
+              <div class="space-y-1 text-xs">
+                <div class="flex justify-between"><span class="text-slate-400">Бонус атаки (игрок):</span><strong class="text-amber-300">+${atkPct}%</strong></div>
+                <div class="flex justify-between"><span class="text-slate-400">Бонус обороны (игрок):</span><strong class="text-cyan-300">+${defPct}%</strong></div>
+                <div class="flex justify-between"><span class="text-slate-400">Бонус добычи (атака/об.):</span><strong class="text-emerald-300">+${Math.round(myBon.lootAttack || 0)}% / +${Math.round(myBon.lootDefense || 0)}%</strong></div>
+              </div>
+            </div>
+            <div class="ig-aos-card p-3">
+              <div class="text-[11px] font-black uppercase tracking-wider text-emerald-200 mb-2">Добыча и опыт</div>
+              <div class="space-y-1 text-xs">
+                <div class="flex justify-between"><span class="text-slate-400">Обломки:</span><strong class="text-amber-300">+${fmtNum(scrapLoot)}</strong></div>
+                <div class="flex justify-between"><span class="text-slate-400">Опыт (XP):</span><strong class="text-emerald-300">+${fmtNum(xpGain)}</strong></div>
+                <div class="flex justify-between"><span class="text-slate-400">Уничтожено врага:</span><strong class="text-white">${fmtNum(eKilled)}</strong></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      `);
+
+      const bBack = document.getElementById('btn-rep-back');
+      if (bBack) bBack.onclick = () => { SoundFX.click(); openMailPopupModal(__igMailTab, evId); };
+      const bClose = document.getElementById('btn-rep-close');
+      if (bClose) bClose.onclick = () => closeModal();
+    }
+    window.openFullBattleReportModal = openFullBattleReportModal;
+
+    function openMailPopupModal(tabOverride, selectedIdOverride) {
+      if (tabOverride) {
+        if (tabOverride === 'battles') __igMailTab = 'attacks';
+        else if (tabOverride === 'loot') __igMailTab = 'pve';
+        else __igMailTab = tabOverride;
+      }
+      if (selectedIdOverride !== undefined) __igMailSelectedId = selectedIdOverride;
       const badge = document.getElementById('hud-mail-badge');
       if (badge) { badge.classList.add('hidden'); badge.textContent = '0'; }
 
       const allEv = Array.isArray(state.events) ? state.events : [];
-      const battleEv = allEv.filter(ev => !!ev.report || ev.type === 'victory' || ev.type === 'defeat');
-      const lootEv = allEv.filter(ev => ev.type === 'loot' || (ev.report && (ev.report.kind === 'pirate' || ev.report.kind === 'blackhole')) || /экспедиц|пират|чёрн.*дыр|вещь|предмет|трофей|артефакт/i.test(ev.text || ''));
+      const attacksEv = allEv.filter(ev => _classifyMailEv(ev) === 'attacks');
+      const defenseEv = allEv.filter(ev => _classifyMailEv(ev) === 'defense');
+      const pveEv = allEv.filter(ev => _classifyMailEv(ev) === 'pve');
+      const scoutsEv = allEv.filter(ev => _classifyMailEv(ev) === 'scouts');
 
       const tabs = [
         { id: 'all', label: `Все (${allEv.length})` },
-        { id: 'battles', label: `⚔️ Бои (${battleEv.length})` },
-        { id: 'loot', label: `🎁 Добыча (${lootEv.length})` }
+        { id: 'attacks', label: `Атаки (${attacksEv.length})` },
+        { id: 'defense', label: `Защита (${defenseEv.length})` },
+        { id: 'pve', label: `PvE (${pveEv.length})` },
+        { id: 'scouts', label: `Разведчики (${scoutsEv.length})` }
       ];
-      const list = __igMailTab === 'battles' ? battleEv : (__igMailTab === 'loot' ? lootEv : allEv);
+      const listMap = { all: allEv, attacks: attacksEv, defense: defenseEv, pve: pveEv, scouts: scoutsEv };
+      const list = (listMap[__igMailTab] || allEv).slice(0, 60);
 
-      const cardsHtml = list.length === 0
-        ? `<div class="rounded-xl bg-[#070f28]/80 border border-amber-400/20 p-6 text-center text-sm text-slate-400">Писем и отчётов пока нет.</div>`
-        : list.slice(0, 60).map(ev => {
-            const rep = ev.report;
-            const tStr = ev.ts ? new Date(ev.ts).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
-            const isWin = ev.type === 'victory' || (rep && rep.win);
-            const isLoss = ev.type === 'defeat' || (rep && rep.win === false);
-            const isLoot = ev.type === 'loot' || (rep && (rep.kind === 'pirate' || rep.kind === 'blackhole'));
-            const borderCls = isWin ? 'border-emerald-400/45 bg-emerald-950/25'
-              : isLoss ? 'border-rose-400/45 bg-rose-950/25'
-              : isLoot ? 'border-amber-400/45 bg-amber-950/20'
-              : 'border-amber-400/25 bg-[#0b1738]/90';
-            const icon = isWin ? '🏆' : (isLoss ? '💔' : (isLoot ? '🎁' : '📩'));
+      let selEv = list.find(e => e && e.id === __igMailSelectedId) || list[0] || null;
+      __igMailSelectedId = selEv ? selEv.id : null;
+
+      const listHtml = list.length === 0
+        ? `<div class="ig-aos-card p-5 text-center text-xs text-slate-400">Отчётов в этой категории пока нет.</div>`
+        : list.map(ev => {
+            const b = _getMailBadge(ev);
+            const tVal = ev.time || ev.ts;
+            const tStr = tVal ? new Date(tVal).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
+            const isActive = selEv && selEv.id === ev.id;
             return `
-              <div class="rounded-xl border ${borderCls} px-3 py-2.5 shadow-md">
-                <div class="flex items-start justify-between gap-2">
-                  <div class="text-xs font-bold text-white leading-snug flex items-start gap-2">
-                    <span class="shrink-0 mt-0.5">${icon}</span>
-                    <span>${ev.text || ''}</span>
-                  </div>
-                  <span class="text-[10px] text-slate-400 whitespace-nowrap shrink-0">${tStr}</span>
+              <button type="button" data-mail-select="${ev.id}" class="ig-aos-row ${isActive ? 'active' : ''}">
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-xs font-extrabold text-white truncate">${_getMailTitle(ev)}</span>
+                  <span class="px-1.5 py-0.5 rounded-full border text-[9px] font-extrabold shrink-0 ${b.cls}">${b.label}</span>
                 </div>
-                ${rep ? `
-                  <div class="mt-2 grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[10px]">
-                    <div class="rounded-lg bg-black/35 border border-white/10 px-2 py-1 text-amber-200">⭐ Опыт: <strong class="text-white">+${fmtNum(rep.xp || 0)}</strong></div>
-                    <div class="rounded-lg bg-black/35 border border-white/10 px-2 py-1 text-emerald-200">💀 Убито: <strong class="text-white">${fmtNum(rep.killed || 0)}</strong></div>
-                    <div class="rounded-lg bg-black/35 border border-white/10 px-2 py-1 text-rose-200">💔 Потеряно: <strong class="text-white">${fmtNum(rep.lost || 0)}</strong></div>
-                    <div class="rounded-lg bg-black/35 border border-white/10 px-2 py-1 text-yellow-200">⚙️ Обломки: <strong class="text-white">+${fmtNum(rep.scrap || rep.gold || 0)}</strong></div>
-                  </div>
-                ` : ''}
-              </div>
+                <div class="mt-0.5 flex items-center justify-between gap-2 text-[10px] text-slate-400">
+                  <span class="truncate">${ev.report && ev.report.enemy ? ev.report.enemy : (ev.type || 'Отчёт')}</span>
+                  <span class="shrink-0">${tStr}</span>
+                </div>
+              </button>
             `;
           }).join('');
 
-      openModal(`
-        <div class="relative rounded-2xl border-2 border-[#d4a644] bg-gradient-to-b from-[#0f1f4a] to-[#08122e] shadow-[0_0_38px_rgba(212,166,68,0.28)] p-3 sm:p-4 text-white w-full max-w-2xl mx-auto">
-          <div class="flex items-center justify-between gap-3 rounded-xl border border-[#d4a644]/75 bg-[#091536] px-3 py-2 mb-3">
-            <div class="flex items-center gap-2.5 min-w-0">
-              <div class="w-9 h-9 rounded-full border-2 border-[#d4a644] bg-amber-950/70 flex items-center justify-center text-base shrink-0">✉️</div>
-              <h3 class="text-base sm:text-lg font-extrabold text-amber-100 tracking-wide truncate">Почта и отчёты</h3>
+      let previewHtml = `<div class="ig-aos-card p-6 text-center text-xs text-slate-400 h-full flex items-center justify-center">Выберите отчёт слева для просмотра.</div>`;
+      if (selEv) {
+        const rep = selEv.report || {};
+        const b = _getMailBadge(selEv);
+        const tVal = selEv.time || selEv.ts;
+        const tStr = tVal ? new Date(tVal).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
+        const pLost = Number(rep.lost || 0);
+        const eKilled = Number(rep.killed || 0);
+        const sent = Number(rep.sent || (pLost + Number(rep.survivors || 0)) || 0);
+        const scrapLoot = Number(rep.scrap != null ? rep.scrap : (rep.gold || 0));
+        const xpGain = Number(rep.xp || 0);
+        previewHtml = `
+          <div class="ig-aos-card p-3 flex flex-col justify-between h-full gap-3">
+            <div class="space-y-2.5">
+              <div class="flex items-start justify-between gap-2 border-b border-[#d4a64a]/30 pb-2">
+                <div class="min-w-0">
+                  <div class="text-sm font-black ${b.titleCls} truncate">${b.label}: ${_getMailTitle(selEv)}</div>
+                  <div class="text-[10px] text-slate-400">${tStr || 'Без времени'}</div>
+                </div>
+                <span class="px-2 py-0.5 rounded-full border text-[10px] font-extrabold shrink-0 ${b.cls}">${b.label}</span>
+              </div>
+
+              <div class="text-xs text-slate-200 leading-snug bg-[#060f28]/80 border border-white/10 rounded-lg p-2.5">${String(selEv.text || '').replace(/\s*•?\s*Трофей:\s*\+?[^•.]+(?:\.|(?=•)|$)/gi, '').replace(/\s*•\s*$/, '')}</div>
+
+              <div class="grid grid-cols-2 gap-1.5 text-[11px]">
+                <div class="ig-aos-stat">
+                  <div class="text-[9px] uppercase tracking-wider text-slate-400">Войска отправлены</div>
+                  <div class="text-sm font-black text-white">${sent > 0 ? fmtNum(sent) : '—'}</div>
+                </div>
+                <div class="ig-aos-stat">
+                  <div class="text-[9px] uppercase tracking-wider text-slate-400">Потеряно</div>
+                  <div class="text-sm font-black text-rose-300">${fmtNum(pLost)}</div>
+                </div>
+                <div class="ig-aos-stat">
+                  <div class="text-[9px] uppercase tracking-wider text-slate-400">Выжило / Убито</div>
+                  <div class="text-sm font-black text-emerald-300">${rep.survivors != null ? fmtNum(rep.survivors) : '—'} / ${fmtNum(eKilled)}</div>
+                </div>
+                <div class="ig-aos-stat">
+                  <div class="text-[9px] uppercase tracking-wider text-slate-400">Добыча</div>
+                  <div class="text-xs font-black text-amber-300">+${fmtNum(scrapLoot)} обл. • +${fmtNum(xpGain)} XP</div>
+                </div>
+              </div>
             </div>
-            <button type="button" id="btn-mail-close" class="w-9 h-9 rounded-lg border-2 border-[#d4a644] bg-gradient-to-b from-rose-600 to-rose-800 hover:from-rose-500 text-white text-lg font-black flex items-center justify-center shrink-0 transition" title="Закрыть">×</button>
+
+            <button type="button" id="btn-open-full-report" class="ig-aos-gold-btn w-full py-2.5 text-xs uppercase tracking-wider">Открыть отчёт</button>
+          </div>
+        `;
+      }
+
+      openModal(`
+        <div class="ig-aos-modal p-3 sm:p-4 w-full max-w-3xl mx-auto">
+          <div class="ig-aos-header mb-3">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <div class="w-9 h-9 rounded-full border-2 border-[#e5c16a] bg-[#1a2f63] flex items-center justify-center text-base shrink-0">⚔️</div>
+              <h3 class="text-base sm:text-lg font-extrabold text-amber-100 tracking-wide truncate">Боевые отчёты</h3>
+            </div>
+            <button type="button" id="btn-mail-close" class="ig-aos-close" title="Закрыть">✕</button>
           </div>
 
-          <div class="grid grid-cols-3 gap-1 rounded-full bg-[#060e26] border border-[#d4a644]/40 p-1 mb-3">
+          <div class="flex items-center gap-1 overflow-x-auto rounded-full bg-[#060e26] border border-[#d4a64a]/45 p-1 mb-3">
             ${tabs.map(t => `
-              <button type="button" data-mail-tab="${t.id}" class="px-2.5 py-1.5 rounded-full text-[11px] font-bold transition whitespace-nowrap ${
-                __igMailTab === t.id
-                  ? 'bg-gradient-to-b from-[#1e3776] to-[#112352] border border-[#e5c16a] text-amber-100 shadow-inner'
-                  : 'border border-transparent text-slate-300 hover:text-white'
-              }">${t.label}</button>
+              <button type="button" data-mail-tab="${t.id}" class="ig-aos-tab flex-1 ${__igMailTab === t.id ? 'active' : ''}">${t.label}</button>
             `).join('')}
           </div>
 
-          <div class="max-h-[54vh] overflow-y-auto space-y-2 pr-0.5">
-            ${cardsHtml}
+          <div class="grid grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)] gap-2.5 items-stretch">
+            <div class="max-h-[48vh] overflow-y-auto space-y-1.5 pr-1">
+              ${listHtml}
+            </div>
+            <div class="min-h-[220px]">
+              ${previewHtml}
+            </div>
           </div>
         </div>
       `);
@@ -2508,8 +2914,15 @@
       const closeB = document.getElementById('btn-mail-close');
       if (closeB) closeB.onclick = () => closeModal();
       modalRoot.querySelectorAll('[data-mail-tab]').forEach(b => {
-        b.onclick = () => { SoundFX.click(); openMailPopupModal(b.dataset.mailTab); };
+        b.onclick = () => { SoundFX.click(); openMailPopupModal(b.dataset.mailTab, null); };
       });
+      modalRoot.querySelectorAll('[data-mail-select]').forEach(b => {
+        b.onclick = () => { SoundFX.click(); openMailPopupModal(__igMailTab, b.dataset.mailSelect); };
+      });
+      const openFullBtn = document.getElementById('btn-open-full-report');
+      if (openFullBtn && selEv) {
+        openFullBtn.onclick = () => { SoundFX.click(); openFullBattleReportModal(selEv.id); };
+      }
     }
 
     let __igMyPlanetsTab = 'planets';
@@ -2952,7 +3365,7 @@
           </div>
 
           <div class="text-[10px] text-slate-400 bg-black/25 border border-white/10 rounded-lg px-2.5 py-2 leading-relaxed">
-            <strong class="text-amber-300">Каждые 10 уровней:</strong> +200 бонусных кристаллов и <strong>🎁 Артефакт</strong> (5 серых 100%, 3 зелёных 50%, 1 красная 10%). Флот начисляется на столицу: +70%/ур. (Ур. 2–20), +40%/ур. (Ур. 21–40), +20%/ур. (Ур. 41+).
+            <strong class="text-amber-300">Каждые 10 уровней:</strong> +200 бонусных кристаллов и <strong>🎁 Артефакт</strong> (5 серых 100%, 3 зелёных 50%, 1 красная 10%). Флот начисляется на столицу: +70%/ур. (Ур. 2–20), +20%/ур. (Ур. 21–50), +10%/ур. (Ур. 51+).
           </div>
         </div>
       `);
@@ -2964,19 +3377,40 @@
       overlay.classList.remove('flex');
     }
 
+    window.__igIconsRaf = 0;
     function refreshIcons() {
-      if (window.lucide && typeof window.lucide.createIcons === 'function') {
-        window.lucide.createIcons();
-      }
+      if (!window.lucide || typeof window.lucide.createIcons !== 'function') return;
+      if (window.__igIconsRaf) return;
+      window.__igIconsRaf = requestAnimationFrame(() => {
+        window.__igIconsRaf = 0;
+        try { window.lucide.createIcons(); } catch (e) {}
+      });
     }
 
-    function saveState() {
+    window.__igSaveTimer = 0;
+    function saveStateNow() {
       if (window.__igWipeInProgress) return;
+      if (window.__igSaveTimer) {
+        clearTimeout(window.__igSaveTimer);
+        window.__igSaveTimer = 0;
+      }
       state.lastSavedAt = Date.now();
       StorageAdapter.save(state);
       if (typeof saveAccountVault === 'function') saveAccountVault();
       if (typeof window.igSyncRealStats === 'function') window.igSyncRealStats();
     }
+    function saveState(immediate) {
+      if (window.__igWipeInProgress) return;
+      if (immediate === true) { saveStateNow(); return; }
+      state.lastSavedAt = Date.now();
+      if (window.__igSaveTimer) return;
+      window.__igSaveTimer = setTimeout(saveStateNow, 380);
+    }
+    window.addEventListener('beforeunload', saveStateNow);
+    window.addEventListener('pagehide', saveStateNow);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') saveStateNow();
+    });
 
     // =========================================================================
     // 5. CORE GAME MECHANICS (Production, Offline Calc, Expeditions, Combat)
@@ -3052,18 +3486,19 @@
           exp.completed = true;
           const cfg = GAME_CONFIG.expeditions.find(e => e.id === exp.expId);
           if (cfg) {
-            const item = rollExpeditionItem(cfg);
-            state.inventory.unshift(item);
+            ensureMeteorites();
+            const met = {
+              id: uid('met'),
+              name: `Метеорит «${cfg.name}»`,
+              expName: cfg.name,
+              chances: cfg.chances,
+              obtainedAt: Date.now()
+            };
+            state.meteorites.unshift(met);
             state.stats.totalExpeditionsCompleted += 1;
-            const rInfo = GAME_CONFIG.rarities[item.rarity];
-            const cInfo = GAME_CONFIG.categories[item.category];
-            logEvent('loot', `Экспедиция «${cfg.name}» завершена! Получено: ${item.name} (${rInfo.name}, ${cInfo.short} +${getItemBonus(item)}%).`);
+            logEvent('loot', `☄️ Экспедиция «${cfg.name}» доставила ящик-метеорит! Откройте «Инвентарь», чтобы разбить его и получить одежду.`);
             SoundFX.loot();
-            showToast(
-              `Награда из экспедиции!`,
-              `${item.name} • ${rInfo.name} • ${cInfo.short} +${getItemBonus(item)}%`,
-              item.rarity === 'legendary' ? 'red' : item.rarity === 'rare' ? 'green' : 'cyan'
-            );
+            showToast('☄️ Получен метеорит-ящик!', `Экспедиция «${cfg.name}» • разбейте его в Инвентаре.`, 'gold');
           }
           changed = true;
         }
@@ -3285,7 +3720,24 @@
       showToast(`${planet.name} → Уровень ${planet.level}`, `Производство выросло!`, 'gold');
       saveState();
       updateHeader();
-      renderView();
+      // Never destroy/rebuild the 3D WebGL scene just for a planet upgrade!
+      if (currentTab === 'galaxy') {
+        const lvlEl = document.querySelector('[data-sel-planet-level]');
+        if (lvlEl) lvlEl.textContent = `Ур. ${planet.level}`;
+        const upBtn = document.getElementById('btn-upgrade-sel-planet');
+        if (upBtn) {
+          const nextCost = getUpgradeCost(planet.level);
+          const lbl = upBtn.querySelector('[data-upg-cost]');
+          if (lbl) lbl.textContent = fmtNum(nextCost);
+          upBtn.disabled = (Number(state.scrap) || 0) < nextCost;
+        }
+        // Lightweight DOM sync of open modal/overlay if visible
+        if (typeof renderView === 'function' && !document.getElementById('modal-overlay')?.classList.contains('hidden')) {
+          // Keep modal snappy without rebuilding WebGL behind it
+        }
+      } else {
+        renderView();
+      }
     }
 
     function previewAffordableUpgrades() {
@@ -3676,13 +4128,26 @@
       const target = state.galaxyTargets.find(t => t.id === fl.targetId);
       if (!target) return;
       target.scoutedUntil = Date.now() + 60 * 60 * 1000; // Intel visible for 1 hour
-      logEvent('info', `Отчёт разведки: ${target.name} (ур. ${target.level}) • Флот: ${fmtNum(target.fleet)} кор. • Трофей: +${fmtNum(target.rewardScrap)} обломков.`);
+      const _scRates = getLevelProduction(target.level || 1);
+      const _scNextRates = getLevelProduction((target.level || 1) + 1);
+      const _scNextCost = getUpgradeCost(target.level || 1);
+      const _scDefStats = getTargetOwnerCombatStats(target);
+      const _scDefPow = Math.round((target.fleet || 0) * _scDefStats.defMult);
+      target.scoutIntel = {
+        scrapPerH: Math.round(_scRates.scrap * 3600),
+        fleetPerH: Math.round(_scRates.fleet * 3600),
+        nextScrapPerH: Math.round(_scNextRates.scrap * 3600),
+        nextFleetPerH: Math.round(_scNextRates.fleet * 3600),
+        nextCost: _scNextCost,
+        defPct: _scDefStats.defPct,
+        defPow: _scDefPow,
+        at: Date.now()
+      };
+      logEvent('info', `🔭 Отчёт разведки ${target.name} (ур. ${target.level}): флот ${fmtNum(target.fleet)}, защита +${_scDefStats.defPct}% (мощь ${fmtNum(_scDefPow)}), добыча/ч: ${fmtNum(target.scoutIntel.scrapPerH)} обл. / ${fmtNum(target.scoutIntel.fleetPerH)} фл., след. ур.: ${fmtNum(_scNextCost)} обл. → ${fmtNum(target.scoutIntel.nextScrapPerH)} обл./ч и ${fmtNum(target.scoutIntel.nextFleetPerH)} фл./ч.`, {
+        kind: 'scout', target: target.name, enemy: target.ownerName || 'Гарнизон',
+        xp: 0, killed: 0, lost: 0, gold: target.rewardScrap || 0, scrap: target.rewardScrap || 0
+      });
       SoundFX.loot();
-      showToast(
-        `Разведка: ${target.name}`,
-        `Флот: ${fmtNum(target.fleet)} кор. • Уровень ${target.level} • Трофей: +${fmtNum(target.rewardScrap)}`,
-        'cyan'
-      );
     }
 
     function isTargetScouted(t) {
@@ -3841,7 +4306,7 @@
             <div class="text-sm font-bold text-rose-300">${fmtNum(target.fleet)}</div>
           </div>
           <div class="rounded-xl bg-slate-900/70 border border-slate-700/60 p-2.5">
-            <div class="text-[10px] text-slate-400">Трофей</div>
+            <div class="text-[10px] text-slate-400">Добыча</div>
             <div class="text-sm font-bold text-amber-300">+${fmtNum(target.rewardScrap)}${target.owner === 'pirate' ? ' • 5–15💎' : ''}</div>
           </div>
         </div>
@@ -3858,13 +4323,18 @@
               <span class="text-slate-300">Отправить кораблей</span>
               <span id="atk-avail" class="text-cyan-300 font-semibold">Доступно: ${fmtNum(avail)}</span>
             </div>
-            <input id="atk-count" type="number" min="1" max="${Math.max(1, avail)}" value="${Math.max(0, Math.min(avail, Math.ceil(estDefPower * 1.15) || avail))}" class="w-full rounded-xl bg-space-900 border border-indigo-400/30 px-3 py-2 text-sm text-white focus:outline-none focus:border-cyan-400" />
-            <div class="grid grid-cols-4 gap-1.5 mt-2">
+            <div class="flex items-center justify-between text-xs font-bold text-white bg-space-900/80 border border-indigo-400/30 rounded-xl px-3 py-1.5 mb-2">
+              <span class="text-slate-400">Выбрано флота:</span>
+              <span id="atk-count-label" class="text-cyan-300 tabular-nums">${fmtNum(Math.max(0, Math.min(avail, Math.ceil(estDefPower * 1.15) || avail)))} кор.</span>
+            </div>
+            <input id="atk-count" type="number" min="1" max="${Math.max(1, avail)}" value="${Math.max(0, Math.min(avail, Math.ceil(estDefPower * 1.15) || avail))}" class="hidden" />
+            <div class="grid grid-cols-4 gap-1.5 mt-1">
               <button type="button" data-atk-pct="20" class="py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200">20%</button>
               <button type="button" data-atk-pct="50" class="py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200">50%</button>
               <button type="button" data-atk-pct="75" class="py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-slate-200">75%</button>
               <button type="button" data-atk-pct="100" class="py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-cyan-300">100%</button>
             </div>
+            <input id="atk-slider" type="range" min="0" max="${Math.max(1, avail)}" value="${Math.max(0, Math.min(avail, Math.ceil(estDefPower * 1.15) || avail))}" class="w-full mt-2 accent-cyan-400 cursor-pointer" />
           </div>
           <!-- Live Battle Calculator -->
           <div id="atk-calc-box" class="rounded-2xl bg-space-900/90 border border-amber-400/40 p-3 text-xs space-y-2 shadow-inner">
@@ -3901,6 +4371,8 @@
 
       const originSel = document.getElementById('atk-origin');
       const countInp = document.getElementById('atk-count');
+      const countLbl = document.getElementById('atk-count-label');
+      const atkSlider = document.getElementById('atk-slider');
       const availEl = document.getElementById('atk-avail');
       const etaEl = document.getElementById('atk-eta');
 
@@ -3915,6 +4387,8 @@
         const myLossEl = document.getElementById('atk-calc-my-loss');
         const enLossEl = document.getElementById('atk-calc-en-loss');
         if (myShipsEl) myShipsEl.textContent = fmtNum(ships);
+        if (countLbl) countLbl.textContent = `${fmtNum(ships)} кор.`;
+        if (atkSlider && Number(atkSlider.value) !== ships) atkSlider.value = ships;
         if (myPowEl) myPowEl.textContent = fmtNum(myPow);
         if (verdictEl) {
           verdictEl.textContent = win ? '🏆 ПОБЕДА' : '💀 ПОРАЖЕНИЕ';
@@ -3944,12 +4418,19 @@
         const av = isWeakTgt ? getWeakTargetFleetCap(target, rawAv).cap : rawAv;
         availEl.textContent = `Доступно: ${fmtNum(av)}`;
         countInp.max = Math.max(1, av);
+        if (atkSlider) atkSlider.max = Math.max(1, av);
         if (Number(countInp.value) > av) countInp.value = av;
         document.getElementById('atk-submit').disabled = av < 1;
         updateCalc();
       };
       originSel.addEventListener('change', syncOrigin);
       countInp.addEventListener('input', updateCalc);
+      if (atkSlider) {
+        atkSlider.addEventListener('input', () => {
+          countInp.value = atkSlider.value;
+          updateCalc();
+        });
+      }
       document.querySelectorAll('[data-atk-pct]').forEach(btn => {
         btn.addEventListener('click', () => {
           const p = state.planets.find(pl => pl.id === originSel.value);
@@ -4123,7 +4604,33 @@
       document.getElementById('res-fleet').textContent = fmtNum(getTotalFleet());
       document.getElementById('res-fleet-rate').textContent = `+${rates.fleet.toFixed(rates.fleet >= 10 ? 0 : 1)}/с`;
       document.getElementById('res-crystals').textContent = fmtNum(state.crystals);
+      const rsH = document.getElementById('hud-rate-scrap-h');
+      if (rsH) rsH.textContent = fmtNum(Math.round((rates.scrap || 0) * 3600));
+      const rfH = document.getElementById('hud-rate-fleet-h');
+      if (rfH) rfH.textContent = fmtNum(Math.round((rates.fleet || 0) * 3600));
+      const rpH = document.getElementById('hud-rate-planets');
+      if (rpH) rpH.textContent = String(state.planets.length);
     }
+    window.__igHudRatesOpen = false;
+    document.addEventListener('click', (ev) => {
+      const tBtn = ev.target && ev.target.closest ? ev.target.closest('#btn-hud-rates-toggle') : null;
+      if (!tBtn) return;
+      ev.stopPropagation();
+      window.__igHudRatesOpen = !window.__igHudRatesOpen;
+      const dd = document.getElementById('hud-rates-dropdown');
+      if (dd) dd.classList.toggle('hidden', !window.__igHudRatesOpen);
+      const caret = document.getElementById('hud-rates-caret');
+      if (caret) caret.style.transform = window.__igHudRatesOpen ? 'rotate(180deg)' : 'rotate(0deg)';
+      if (window.__igHudRatesOpen) {
+        const rates = getTotalRates();
+        const rsH = document.getElementById('hud-rate-scrap-h');
+        if (rsH) rsH.textContent = fmtNum(Math.round((rates.scrap || 0) * 3600));
+        const rfH = document.getElementById('hud-rate-fleet-h');
+        if (rfH) rfH.textContent = fmtNum(Math.round((rates.fleet || 0) * 3600));
+        const rpH = document.getElementById('hud-rate-planets');
+        if (rpH) rpH.textContent = String(state.planets.length);
+      }
+    });
 
     // =========================================================================
     // 7. VIEW RENDERERS (All 9 Sections)
@@ -4162,7 +4669,7 @@
         });
       }
     }
-    setInterval(syncGalaxyFab, 400);
+    setInterval(syncGalaxyFab, 1000);
     function renderView(opts) {
       const force = opts && opts.force === true;
       if (!force && isUserTypingInMain()) return;
@@ -5046,6 +5553,12 @@
                     <div class="w-24 sm:w-28 h-1.5 rounded-full bg-slate-900 border border-amber-400/40 overflow-hidden mt-0.5">
                       <div class="h-full bg-gradient-to-r from-amber-500 to-yellow-300" style="width:${Math.min(100, Math.round(((state.emperorXp || 0) / Math.max(1, getXpForNextLevel(state.emperorLevel || 1))) * 100))}%"></div>
                     </div>
+                    <div class="w-24 sm:w-28 flex items-center gap-1 mt-0.5" title="Энергия (80/24ч, +3.33/ч): пираты 10, чёрные дыры 20">
+                      <span class="text-[9px] font-black text-sky-300 leading-none">⚡${getEnergy()}</span>
+                      <div class="flex-1 h-1.5 rounded-full bg-slate-900 border border-sky-400/45 overflow-hidden">
+                        <div id="hud-energy-bar" class="h-full bg-gradient-to-r from-sky-500 to-cyan-300" style="width:${Math.min(100, Math.round((getEnergy() / IG_MAX_ENERGY) * 100))}%"></div>
+                      </div>
+                    </div>
                   </div>
                 </button>
 
@@ -5069,13 +5582,24 @@
                 </button>
               </div>
 
-              <!-- Top-CENTER Resources pill (Gold/Scrap, Fleet, Crystals + '+') -->
-              <div class="absolute top-0 left-1/2 -translate-x-1/2 pointer-events-auto">
-                <div class="ig-gold-panel rounded-full px-3 sm:px-4 py-1.5 flex items-center gap-2.5 sm:gap-4 text-[11px] sm:text-xs font-extrabold tabular-nums whitespace-nowrap">
-                  <span class="flex items-center gap-1 text-amber-200" title="Обломки"><i data-lucide="coins" class="w-3.5 h-3.5 text-amber-400"></i>${fmtNum(state.scrap)}</span>
-                  <span class="flex items-center gap-1 text-cyan-200" title="Весь флот"><i data-lucide="rocket" class="w-3.5 h-3.5 text-cyan-300"></i>${fmtNum(getTotalFleet())}</span>
-                  <span class="flex items-center gap-1 text-sky-200" title="Кристаллы"><i data-lucide="gem" class="w-3.5 h-3.5 text-sky-400"></i>${fmtNum(state.crystals)}</span>
-                  <button type="button" data-hud-tab="shop" class="w-5 h-5 rounded-full bg-amber-400 text-space-950 font-black flex items-center justify-center hover:brightness-110" title="Магазин">+</button>
+              <!-- Top-CENTER Resources pill (Gold/Scrap, Fleet, Crystals + '+' + rates dropdown '▾') -->
+              <div class="absolute top-0 left-1/2 -translate-x-1/2 pointer-events-auto flex flex-col items-center gap-1.5">
+                <div class="flex items-center gap-1.5">
+                  <div class="ig-gold-panel rounded-full px-3 sm:px-4 py-1.5 flex items-center gap-2.5 sm:gap-4 text-[11px] sm:text-xs font-extrabold tabular-nums whitespace-nowrap">
+                    <span class="flex items-center gap-1 text-amber-200" title="Обломки"><i data-lucide="coins" class="w-3.5 h-3.5 text-amber-400"></i>${fmtNum(state.scrap)}</span>
+                    <span class="flex items-center gap-1 text-cyan-200" title="Весь флот"><i data-lucide="rocket" class="w-3.5 h-3.5 text-cyan-300"></i>${fmtNum(getTotalFleet())}</span>
+                    <span class="flex items-center gap-1 text-sky-200" title="Кристаллы"><i data-lucide="gem" class="w-3.5 h-3.5 text-sky-400"></i>${fmtNum(state.crystals)}</span>
+                    <span id="hud-ping-pill" data-no-i18n class="hidden sm:flex items-center gap-1 text-[10px] font-bold text-emerald-300" title="Пинг сервера">● ${window.__igPingMs ? window.__igPingMs + 'мс' : '—'}</span>
+                    <button type="button" data-hud-tab="shop" class="w-5 h-5 rounded-full bg-amber-400 text-space-950 font-black flex items-center justify-center hover:brightness-110" title="Магазин">+</button>
+                  </div>
+                  <button type="button" id="btn-hud-rates-toggle" class="w-7 h-7 sm:w-8 sm:h-8 rounded-xl border border-[#d4a64a]/65 bg-[#0e2038]/90 hover:bg-[#163052] text-amber-300 text-[10px] font-black flex items-center justify-center shadow-md transition" title="Добыча в час">
+                    <span id="hud-rates-caret" style="display:inline-block;transition:transform .15s ease;transform:${window.__igHudRatesOpen ? 'rotate(180deg)' : 'rotate(0deg)'};">▾</span>
+                  </button>
+                </div>
+                <div id="hud-rates-dropdown" class="${window.__igHudRatesOpen ? '' : 'hidden'} rounded-full px-3.5 py-1.5 border border-[#7fa6bd]/45 bg-[#0c1f2e]/95 shadow-[0_8px_24px_rgba(0,0,0,0.6)] flex items-center gap-3 sm:gap-4 text-[11px] sm:text-xs font-extrabold tabular-nums whitespace-nowrap backdrop-blur-md">
+                  <span class="flex items-center gap-1 text-amber-200" title="Добыча обломков в час"><i data-lucide="coins" class="w-3.5 h-3.5 text-amber-300"></i>+<span id="hud-rate-scrap-h">${fmtNum(Math.round((getTotalRates().scrap || 0) * 3600))}</span>/ч</span>
+                  <span class="flex items-center gap-1 text-cyan-200" title="Производство флота в час"><i data-lucide="rocket" class="w-3.5 h-3.5 text-cyan-300"></i>+<span id="hud-rate-fleet-h">${fmtNum(Math.round((getTotalRates().fleet || 0) * 3600))}</span>/ч</span>
+                  <span class="flex items-center gap-1 text-slate-200" title="Ваши планеты">🪐 <span id="hud-rate-planets">${state.planets.length}</span></span>
                 </div>
               </div>
 
@@ -5089,6 +5613,9 @@
                   <span class="flex items-center gap-1 text-rose-300"><span class="w-2 h-2 rounded-full bg-rose-900 ring-1 ring-rose-500/70"></span> ×2+</span>
                   <span class="flex items-center gap-1 text-amber-300">👑 ${capCount}</span>
                 </div>
+                <button type="button" id="btn-g3d-zones" class="ig-gold-btn px-2.5 py-1.5 rounded-full text-[10px] font-bold flex items-center gap-1" title="Активные зоны: пираты, чёрные дыры и бонусные планеты">
+                  <i data-lucide="compass" class="w-3.5 h-3.5"></i><span class="hidden sm:inline">Зоны</span>
+                </button>
                 <button type="button" id="btn-g3d-reset" class="ig-gold-btn px-2.5 py-1.5 rounded-full text-[10px] font-bold flex items-center gap-1" title="К моей столице">
                   <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i><span class="hidden sm:inline">Центр</span>
                 </button>
@@ -5172,6 +5699,7 @@
                   <!-- CENTER royal-gold crest with planet name, level, fleet & close button -->
                   <div class="relative ig-gold-panel rounded-2xl px-4 sm:px-6 py-3 min-w-[168px] sm:min-w-[220px] text-center shadow-2xl border-2 border-amber-400/75">
                     <button type="button" id="btn-close-sel-card" class="absolute -top-2.5 -right-2.5 w-6 h-6 rounded-full bg-rose-600 hover:bg-rose-500 border border-rose-200 text-white text-xs font-black flex items-center justify-center z-10 shadow-lg transition" title="Закрыть">✕</button>
+                    <button type="button" data-planet-info="${sel.id}" class="absolute -top-2.5 -left-2.5 px-1.5 h-6 rounded-full bg-sky-600 hover:bg-sky-500 border border-sky-200 text-white text-[10px] font-black flex items-center justify-center z-10 shadow-lg transition" title="Полная информация о планете">ℹ️ Инфа</button>
                     <div class="text-[9px] font-bold uppercase tracking-widest text-lime-300 mb-0.5">${sel.isCapital ? '👑 Столица' : 'Ваша планета'}</div>
                     <h3 data-no-i18n class="text-base sm:text-lg font-black text-amber-200 tracking-wide truncate max-w-[160px] sm:max-w-[210px] mx-auto uppercase">${sel.name}</h3>
                     <div class="text-[11px] sm:text-xs font-bold text-slate-200 tabular-nums mt-0.5">
@@ -5224,6 +5752,7 @@
                       <i data-lucide="shield-alert" class="w-3.5 h-3.5 text-amber-300"></i> Столица • Защита
                     </div>
                   ` : `
+                    <button type="button" data-planet-info="${sel.id}" class="px-2.5 py-2 rounded-xl text-[11px] font-bold bg-sky-500/20 hover:bg-sky-500/35 border border-sky-400/45 text-sky-100 flex items-center gap-1">ℹ️ Инфа</button>
                     <button type="button" data-scout-id="${sel.id}" class="px-3 py-2 rounded-xl text-[11px] font-bold bg-cyan-500/20 hover:bg-cyan-500/35 border border-cyan-400/45 text-cyan-100 flex items-center gap-1">
                       <i data-lucide="eye" class="w-3.5 h-3.5"></i> Разведка
                     </button>
@@ -5263,7 +5792,7 @@
 
             <!-- Bottom-Right Vertical Golden Game Dock + Clan/Rating Buttons -->
             <div class="absolute bottom-3 right-3 z-20 flex items-end gap-2 pointer-events-auto">
-              <button type="button" id="btn-g3d-mail-dock" class="relative ig-gold-btn w-11 h-11 rounded-full flex items-center justify-center shadow-2xl" title="Почта и отчёты">
+              <button type="button" id="btn-g3d-mail-dock" class="relative ig-gold-btn w-11 h-11 rounded-full flex items-center justify-center shadow-2xl" title="Боевые отчёты">
                 <i data-lucide="mail" class="w-5 h-5 text-amber-200"></i>
                 <span id="hud-mail-badge" class="hidden absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white border border-rose-200 text-[10px] font-black leading-none flex items-center justify-center shadow-md tabular-nums">0</span>
               </button>
@@ -5469,7 +5998,7 @@
         const rnd = seededRand(g * 313 + 7);
 
         // Dense debris belt rocks encircling the 120-planet galaxy, leaving 5-8 narrow gates
-        const rockSlots = 132;
+        const rockSlots = 196;
         for (let s = 0; s < rockSlots; s++) {
           const ang = (s / rockSlots) * Math.PI * 2;
           if (isAngleInGate(ang, gates)) continue;
@@ -5812,10 +6341,9 @@
         const neighbors = gOffsets
           .filter(b => b.g !== a.g)
           .map(b => ({ b, d: Math.hypot(b.off.x - a.off.x, b.off.z - a.off.z) }))
-          .sort((u, v) => u.d - v.d)
-          .slice(0, a.g === 1 ? 6 : 3);
+          .sort((u, v) => u.d - v.d); // Connect to EVERY neighboring system within range
         neighbors.forEach(({ b, d }) => {
-          if (d > 920) return;
+          if (d > 1380) return;
           const key = a.g < b.g ? `${a.g}-${b.g}` : `${b.g}-${a.g}`;
           if (bridgeEdges.has(key)) return;
           bridgeEdges.add(key);
@@ -5941,8 +6469,9 @@
           if (n.isBlackHole) return Math.min(9.5, 6.2 + Math.min(12, n.level || 1) * 0.26) + 2.5;
           if (n.id === 'terra-1') return 4.6;
           if (n.isMine) return n.isCapital ? 4.0 : (2.65 + Math.min(8, n.level || 1) * 0.08);
-          const b = 1.15 + (n.level || 1) * 0.22;
-          return (n.isBonus || n.owner === 'pirate') ? b * 2.0 : b;
+          if (n.isBonus || n.owner === 'pirate') return (1.15 + (n.level || 1) * 0.22) * 2.0;
+          if (n.owner === 'neutral') return 2.85 + Math.min(8, n.level || 1) * 0.08;
+          return 1.15 + (n.level || 1) * 0.22;
         };
         const byGal = {};
         const seenIds = new Set();
@@ -5982,8 +6511,8 @@
                   }
                   [A.n, B.n].forEach(pn => {
                     const eR = Math.hypot((pn.x3 || 0) / GALAXY_BELT_RX, (pn.z3 || 0) / GALAXY_BELT_RZ);
-                    if (eR > 0.78) {
-                      const sc = 0.78 / eR;
+                    if (eR > 0.88) {
+                      const sc = 0.88 / eR;
                       pn.x3 = +((pn.x3 || 0) * sc).toFixed(2);
                       pn.z3 = +((pn.z3 || 0) * sc).toFixed(2);
                     }
@@ -6039,7 +6568,13 @@
         list.forEach((n, idx) => {
           const wp = getWorldPos(n);
           const isTerra = n.id === 'terra-1';
-          const baseRad = isTerra ? 3.8 : (n.isMine ? (n.isCapital ? 3.1 : (2.55 + Math.min(8, n.level) * 0.08)) : (1.15 + n.level * 0.22));
+          const baseRad = isTerra
+            ? 3.8
+            : (n.isMine
+              ? (n.isCapital ? 3.1 : (2.55 + Math.min(8, n.level) * 0.08))
+              : ((n.owner === 'neutral' && !n.isBonus && !n.isBlackHole)
+                ? (2.75 + Math.min(8, n.level || 1) * 0.08)
+                : (1.15 + n.level * 0.22)));
           const radius = n.isBlackHole
             ? Math.min(9.5, 6.2 + Math.min(12, n.level) * 0.26) // Sleek normalized black hole size matching planets
             : ((n.isBonus || n.owner === 'pirate') ? baseRad * 2.0 : baseRad);
@@ -6340,7 +6875,13 @@
       allNodes.forEach(n => {
         if (!n.isCapital && n.id !== selectedGalaxyPlanetId) return;
         const wp = getWorldPos(n);
-        const radius = n.id === 'terra-1' ? 3.8 : (n.isMine ? (n.isCapital ? 3.1 : 1.0 + n.level * 0.14) : (1.15 + n.level * 0.22));
+        const radius = n.id === 'terra-1'
+          ? 3.8
+          : (n.isMine
+            ? (n.isCapital ? 3.1 : (2.55 + Math.min(8, n.level || 1) * 0.08))
+            : ((n.owner === 'neutral' && !n.isBonus && !n.isBlackHole)
+              ? (2.75 + Math.min(8, n.level || 1) * 0.08)
+              : ((n.isBonus || n.owner === 'pirate') ? (1.15 + n.level * 0.22) * 2.0 : (1.15 + n.level * 0.22))));
         const st = getThreatStyle(n);
         const isMyCap = Boolean(n.isMine && n.isCapital);
         const mat = isMyCap
@@ -6738,35 +7279,106 @@
         const gOrig = fl.type === 'return' ? (pTarget.galaxyId || 1) : (pOrigin.galaxyId || 1);
         const gDest = fl.type === 'return' ? (pOrigin.galaxyId || 1) : (pTarget.galaxyId || 1);
 
-        // Helper: steer horizontally around planets & giant asteroids inside a galaxy
+        // Helper: invisible circular barrier walls around giant asteroids, black holes & planets
         const obstacles = [];
-        allGiantAsteroids.forEach(a => obstacles.push({ x: a.x, z: a.z, r: a.r + 3.8 }));
-        allPlanetsRef.forEach(p => {
-          if (p.id === pOrigin.id || p.id === pTarget.id) return;
-          obstacles.push({ x: p._wp.x, z: p._wp.z, r: 4.2 });
+        allGiantAsteroids.forEach(a => {
+          const ar = Math.max(6, Number(a.r) || 10);
+          obstacles.push({ x: a.x, z: a.z, r: ar * 1.28 + 6.0 });
         });
+        allPlanetsRef.forEach(p => {
+          if (p.id === pOrigin.id || p.id === pTarget.id || !p._wp) return;
+          let pr;
+          if (p.isBlackHole) {
+            pr = Math.min(9.5, 6.2 + Math.min(12, p.level || 1) * 0.26) + 8.5;
+          } else if (p.isBonus || p.owner === 'pirate') {
+            pr = (1.15 + (p.level || 1) * 0.22) * 2.0 + 4.5;
+          } else if (p.id === 'terra-1') {
+            pr = 3.8 + 3.6;
+          } else if (p.isMine) {
+            pr = (p.isCapital ? 3.1 : (2.55 + Math.min(8, p.level || 1) * 0.08)) + 3.2;
+          } else {
+            pr = (2.75 + Math.min(8, p.level || 1) * 0.08) + 3.2;
+          }
+          obstacles.push({ x: p._wp.x, z: p._wp.z, r: pr });
+        });
+        function pushOutOfWalls(pt, perpX, perpZ) {
+          for (const ob of obstacles) {
+            const dx = pt.x - ob.x;
+            const dz = pt.z - ob.z;
+            const d = Math.hypot(dx, dz);
+            if (d < ob.r) {
+              if (d < 0.05) {
+                pt.x += perpX * (ob.r + 1.2);
+                pt.z += perpZ * (ob.r + 1.2);
+              } else {
+                const sc = (ob.r + 0.8) / d;
+                pt.x = ob.x + dx * sc;
+                pt.z = ob.z + dz * sc;
+              }
+            }
+          }
+        }
         function appendDetourSegment(outPts, a, b) {
           const segLen = a.distanceTo(b);
-          const steps = Math.min(6, Math.max(2, Math.round(segLen / 35)));
+          if (segLen < 1) { outPts.push(b.clone()); return; }
+          const steps = Math.min(96, Math.max(8, Math.ceil(segLen / 6)));
           const dirX = (b.x - a.x) / Math.max(0.001, segLen);
           const dirZ = (b.z - a.z) / Math.max(0.001, segLen);
           const perpX = -dirZ, perpZ = dirX;
+          const pts = [];
           for (let k = 1; k < steps; k++) {
             const u = k / steps;
-            let px = a.x + (b.x - a.x) * u;
-            let pz = a.z + (b.z - a.z) * u;
-            const py = a.y + (b.y - a.y) * u + 0.5;
-            for (const ob of obstacles) {
-              const dx = px - ob.x, dz = pz - ob.z;
-              const d = Math.hypot(dx, dz);
-              if (d < ob.r) {
-                const side = (dx * perpX + dz * perpZ) >= 0 ? 1 : -1;
-                const push = ob.r - d + 1.5;
-                px += perpX * side * push;
-                pz += perpZ * side * push;
+            pts.push(new THREE.Vector3(
+              a.x + (b.x - a.x) * u,
+              a.y + (b.y - a.y) * u + 0.5,
+              a.z + (b.z - a.z) * u
+            ));
+          }
+          // Pre-decide consistent side per obstacle so path flows cleanly around it instead of zig-zagging
+          const segSide = new Map();
+          for (let pass = 0; pass < 10; pass++) {
+            for (let i = 0; i < pts.length; i++) {
+              const p = pts[i];
+              for (let oi = 0; oi < obstacles.length; oi++) {
+                const ob = obstacles[oi];
+                const dx = p.x - ob.x, dz = p.z - ob.z;
+                const d = Math.hypot(dx, dz);
+                if (d < ob.r) {
+                  let side = segSide.get(oi);
+                  if (side === undefined) {
+                    const rel = (ob.x - a.x) * perpX + (ob.z - a.z) * perpZ;
+                    side = rel >= 0 ? -1 : 1;
+                    segSide.set(oi, side);
+                  }
+                  if (d < 0.05) {
+                    p.x += perpX * side * (ob.r + 1.0);
+                    p.z += perpZ * side * (ob.r + 1.0);
+                  } else {
+                    const nx = dx / d, nz = dz / d;
+                    const push = (ob.r - d) + 0.9;
+                    p.x += (nx * 0.72 + perpX * side * 0.28) * push;
+                    p.z += (nz * 0.72 + perpZ * side * 0.28) * push;
+                  }
+                }
               }
             }
-            outPts.push(new THREE.Vector3(px, py, pz));
+            // Gentle smoothing between neighbors while never violating circular walls
+            for (let i = 1; i < pts.length - 1; i++) {
+              const prev = pts[i - 1], next = pts[i + 1], cur = pts[i];
+              const sx = (prev.x + cur.x * 2 + next.x) * 0.25;
+              const sz = (prev.z + cur.z * 2 + next.z) * 0.25;
+              const cand = { x: sx, z: sz };
+              let blocked = false;
+              for (const ob of obstacles) {
+                if (Math.hypot(cand.x - ob.x, cand.z - ob.z) < ob.r) { blocked = true; break; }
+              }
+              if (!blocked) { cur.x = sx; cur.z = sz; }
+            }
+          }
+          // Final hard enforcement of invisible walls on every sampled point
+          for (let i = 0; i < pts.length; i++) {
+            pushOutOfWalls(pts[i], perpX, perpZ);
+            outPts.push(pts[i]);
           }
           outPts.push(b.clone());
         }
@@ -6932,7 +7544,7 @@
       const onWheelZoom = (e) => {
         e.preventDefault();
         const factor = e.deltaY > 0 ? 1.14 : 0.87;
-        orbit.targetRadius = Math.max(32, Math.min(4600, orbit.targetRadius * factor));
+        orbit.targetRadius = Math.max(32, Math.min(7000, orbit.targetRadius * factor));
       };
       wrap.addEventListener('wheel', onWheelZoom, { passive: false });
       wrap.addEventListener('touchstart', (e) => {
@@ -6947,7 +7559,7 @@
           isDragging = false;
           const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
           if (lastPinchDist !== null && d > 1) {
-            orbit.targetRadius = Math.max(32, Math.min(4600, orbit.targetRadius * (lastPinchDist / d)));
+            orbit.targetRadius = Math.max(32, Math.min(7000, orbit.targetRadius * (lastPinchDist / d)));
           }
           lastPinchDist = d;
         }
@@ -7318,7 +7930,6 @@
         upgSelBtn.addEventListener('click', (ev) => {
           ev.stopPropagation();
           upgradePlanet(upgSelBtn.dataset.upgId);
-          renderView({ force: true });
         });
       }
       const msBtn = document.getElementById('btn-multiscout-sel');
@@ -7328,9 +7939,10 @@
           const origin = state.planets.find(p => p.id === msBtn.dataset.originId) || state.planets[0];
           if (!origin) return;
           const oPos = getWorldPos(origin);
+          const myGid = origin.galaxyId || 1;
           const scoutingIds = new Set(state.flights.filter(f => f.type === 'scout').map(f => f.targetId));
           const targets = state.galaxyTargets
-            .filter(t => !t.isCapital && !t.isBlackHole && !scoutingIds.has(t.id) && !state.planets.some(p => p.id === t.id))
+            .filter(t => (t.galaxyId || 1) === myGid && !t.isCapital && !t.isBlackHole && !scoutingIds.has(t.id) && !isTargetScouted(t) && !state.planets.some(p => p.id === t.id))
             .map(t => {
               const tp = getWorldPos(t);
               return { t, d: Math.hypot(tp.x - oPos.x, tp.z - oPos.z) };
@@ -7529,6 +8141,250 @@
     }
 
     // --- 6. INVENTORY ---
+    let __igZonesTab = 'pirates';
+    function openActiveZonesModal(tabOverride) {
+      if (tabOverride) __igZonesTab = tabOverride;
+      const targets = Array.isArray(state.galaxyTargets) ? state.galaxyTargets : [];
+      const pirates = targets.filter(t => t && t.owner === 'pirate').sort((a, b) => (a.level || 1) - (b.level || 1));
+      const bhs = targets.filter(t => t && t.isBlackHole).sort((a, b) => (a.level || 1) - (b.level || 1));
+      const bonuses = targets.filter(t => t && t.isBonus).sort((a, b) => (b.bonusValue || 0) - (a.bonusValue || 0));
+
+      const tabs = [
+        { id: 'pirates', label: `☠️ Пираты (${pirates.length})` },
+        { id: 'blackholes', label: `🕳️ Чёрные дыры (${bhs.length})` },
+        { id: 'bonus', label: `★ Бонусные (${bonuses.length})` }
+      ];
+      const list = __igZonesTab === 'blackholes' ? bhs : (__igZonesTab === 'bonus' ? bonuses : pirates);
+
+      const rowsHtml = list.length === 0
+        ? `<div class="ig-aos-card p-6 text-center text-xs text-slate-400">В этой категории сейчас нет активных целей.</div>`
+        : list.slice(0, 60).map(t => {
+            const wp = typeof getWorldPos === 'function' ? getWorldPos(t) : { x: t.x3 || 0, z: t.z3 || 0 };
+            const coords = `${Math.round(wp.x || 0)}, ${Math.round(wp.z || 0)}`;
+            const sysTxt = t.system || `Галактика №${t.galaxyId || 1}`;
+            const lvl = t.level || 1;
+            const icon = t.isBlackHole ? '🕳️' : (t.owner === 'pirate' ? '☠️' : '★');
+            let detail = '';
+            if (t.isBlackHole) {
+              const defVal = t.fleet || (typeof getBlackHoleDefense === 'function' ? getBlackHoleDefense(lvl) : 0);
+              detail = `Защита: <strong class="text-purple-200">${fmtNum(defVal)}</strong> • ⚡${IG_BH_ENERGY_COST}`;
+            } else if (t.owner === 'pirate') {
+              detail = `Флот: <strong class="text-amber-200">${fmtNum(t.fleet || 0)}</strong> • ⚡${IG_PIRATE_ENERGY_COST}`;
+            } else {
+              const statLbl = (typeof BONUS_STAT_LABELS !== 'undefined' && BONUS_STAT_LABELS[t.bonusStat]) || t.bonusStat || 'бонус';
+              const leftSec = Math.max(0, Math.round(((t.bonusExpiresAt || 0) - Date.now()) / 1000));
+              detail = `<strong class="text-sky-300">+${t.bonusValue || 0}% ${statLbl}</strong>${leftSec > 0 ? ' • ' + fmtDuration(leftSec) : ''}`;
+            }
+            return `
+              <div class="ig-aos-card px-3 py-2 flex items-center justify-between gap-2.5">
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <div class="w-8 h-8 rounded-full border border-[#d4a64a]/60 bg-[#122654] flex items-center justify-center text-sm shrink-0">${icon}</div>
+                  <div class="min-w-0">
+                    <div class="flex items-center gap-1.5 flex-wrap">
+                      <span data-no-i18n class="text-xs font-extrabold text-white truncate">${t.name}</span>
+                      <span class="px-1.5 py-0.5 rounded-full bg-amber-400 text-[#1b1202] text-[9px] font-black shrink-0">Ур. ${lvl}</span>
+                      <span class="text-[10px] text-slate-400 truncate">${sysTxt}</span>
+                    </div>
+                    <div class="text-[10px] text-slate-300 mt-0.5 flex items-center gap-2 flex-wrap">
+                      <span>${detail}</span>
+                      <span class="text-slate-400 font-mono">(${coords})</span>
+                    </div>
+                  </div>
+                </div>
+                <button type="button" data-zone-jump="${t.id}" class="ig-aos-gold-btn px-3 py-1.5 text-[11px] shrink-0">К цели</button>
+              </div>
+            `;
+          }).join('');
+
+      openModal(`
+        <div class="ig-aos-modal p-3 sm:p-4 w-full max-w-2xl mx-auto">
+          <div class="ig-aos-header mb-3">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <div class="w-9 h-9 rounded-full border-2 border-[#e5c16a] bg-[#1a2f63] flex items-center justify-center text-base shrink-0">🧭</div>
+              <div>
+                <h3 class="text-base sm:text-lg font-extrabold text-amber-100 leading-tight truncate">Активные зоны</h3>
+                <div class="text-[10px] text-slate-400">Быстрый переход к координатам пиратов, чёрных дыр и бонусных планет</div>
+              </div>
+            </div>
+            <button type="button" id="btn-zones-close" class="ig-aos-close" title="Закрыть">✕</button>
+          </div>
+
+          <div class="flex items-center gap-1 overflow-x-auto rounded-full bg-[#060e26] border border-[#d4a64a]/45 p-1 mb-3">
+            ${tabs.map(t => `
+              <button type="button" data-zones-tab="${t.id}" class="ig-aos-tab flex-1 ${__igZonesTab === t.id ? 'active' : ''}">${t.label}</button>
+            `).join('')}
+          </div>
+
+          <div class="max-h-[52vh] overflow-y-auto space-y-2 pr-1">
+            ${rowsHtml}
+          </div>
+        </div>
+      `);
+
+      const mRoot = document.getElementById('modal-root') || document;
+      const closeB = document.getElementById('btn-zones-close');
+      if (closeB) closeB.onclick = () => closeModal();
+      mRoot.querySelectorAll('[data-zones-tab]').forEach(b => {
+        b.onclick = () => { SoundFX.click(); openActiveZonesModal(b.dataset.zonesTab); };
+      });
+      mRoot.querySelectorAll('[data-zone-jump]').forEach(b => {
+        b.onclick = () => {
+          SoundFX.click();
+          const id = b.dataset.zoneJump;
+          closeModal();
+          if (typeof focusPlanetInGalaxy === 'function') focusPlanetInGalaxy(id);
+        };
+      });
+    }
+    window.openActiveZonesModal = openActiveZonesModal;
+    document.addEventListener('click', (ev) => {
+      const zb = ev.target && ev.target.closest ? ev.target.closest('#btn-g3d-zones') : null;
+      if (zb) {
+        ev.stopPropagation();
+        if (typeof SoundFX !== 'undefined' && SoundFX.click) SoundFX.click();
+        openActiveZonesModal();
+      }
+    });
+
+    function openPlanetInfoModal(planetId) {
+      const node = state.planets.find(p => p.id === planetId) || state.galaxyTargets.find(t => t.id === planetId);
+      if (!node) return;
+      const isMine = !!node.isMine || state.planets.some(p => p.id === node.id);
+      const lvl = node.level || 1;
+      const curProd = getLevelProduction(lvl);
+      const nextProd = getLevelProduction(lvl + 1);
+      const mult = isMine ? (1 + getBonuses().production / 100) : 1;
+      const scrapH = Math.round(curProd.scrap * mult * 3600);
+      const fleetH = Math.round(curProd.fleet * mult * 3600);
+      const nextScrapH = Math.round(nextProd.scrap * mult * 3600);
+      const nextFleetH = Math.round(nextProd.fleet * mult * 3600);
+      const dScrapH = Math.max(0, nextScrapH - scrapH);
+      const dFleetH = Math.max(0, nextFleetH - fleetH);
+      const upgCost = getUpgradeCost(lvl);
+      const defStats = getTargetOwnerCombatStats(node);
+      const defPow = node.isBlackHole ? (node.fleet || getBlackHoleDefense(lvl)) : Math.round((node.fleet || 0) * defStats.defMult);
+      const scouted = isMine || isTargetScouted(node);
+      const ownerName = isMine ? (state.playerName || 'Вы') : (node.isBlackHole ? 'Чёрная дыра' : (node.owner === 'pirate' ? 'Пираты' : (node.ownerName || 'Нейтральная')));
+      const ownerLvl = isMine ? (state.emperorLevel || 1) : (node.ownerLevel || lvl);
+      const ownerPower = isMine ? (typeof getPlayerRating === 'function' ? getPlayerRating() : 0) : (typeof getTargetEntityRating === 'function' ? getTargetEntityRating(node) : defPow);
+      const rankTxt = isMine ? '#1' : (node.owner === 'neutral' || node.owner === 'pirate' || node.isBlackHole ? '—' : '#');
+      const canUpg = isMine && !node.isBlackHole && (Number(state.scrap) || 0) >= upgCost;
+
+      openModal(`
+        <div class="ig-aos-modal p-3 sm:p-4 w-full max-w-xl mx-auto space-y-3">
+          <div class="ig-aos-header">
+            <div class="flex items-center gap-2 min-w-0">
+              <h3 data-no-i18n class="text-base sm:text-lg font-extrabold text-amber-100 truncate">${node.name}</h3>
+              <span class="px-2 py-0.5 rounded-full bg-amber-400 text-[#1b1202] text-[11px] font-black shrink-0">Ур. ${lvl}</span>
+            </div>
+            <button type="button" onclick="closeModal()" class="ig-aos-close" title="Закрыть">✕</button>
+          </div>
+
+          <div class="ig-aos-card px-3 py-2 flex items-center justify-between gap-2 text-xs">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <div class="w-8 h-8 rounded-full border-2 border-[#e5c16a] bg-[#1a2f63] flex items-center justify-center text-sm shrink-0">${node.isBlackHole ? '🕳️' : (node.owner === 'pirate' ? '☠️' : (isMine ? '👑' : '🪐'))}</div>
+              <div class="min-w-0">
+                <div class="font-extrabold text-white truncate">${ownerName} <span class="text-amber-300 font-bold text-[11px]">• Ур. ${ownerLvl}</span></div>
+                <div class="text-[10px] text-slate-400 truncate">${node.system || 'Галактика'}</div>
+              </div>
+            </div>
+            <div class="text-right shrink-0">
+              <div class="text-[10px] text-amber-200 font-bold">Мощь: <span class="text-white">${fmtNum(ownerPower || 0)}</span></div>
+              <div class="text-[10px] text-slate-400">Ранг ${rankTxt}</div>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
+            <div class="ig-aos-stat">
+              <div class="text-[10px] text-slate-400">Флот</div>
+              <div class="text-sm font-black text-white">${scouted ? fmtNum(node.fleet || 0) : '???'}</div>
+            </div>
+            <div class="ig-aos-stat">
+              <div class="text-[10px] text-slate-400">Оборона планеты %</div>
+              <div class="text-sm font-black text-cyan-300">${node.isBlackHole ? 'Особая' : '+' + defStats.defPct + '%'}</div>
+            </div>
+            <div class="ig-aos-stat">
+              <div class="text-[10px] text-slate-400">Полная защита</div>
+              <div class="text-sm font-black text-rose-300">${node.isBlackHole ? fmtNum(defPow) : (scouted ? fmtNum(defPow) : '???')}</div>
+            </div>
+            <div class="ig-aos-stat">
+              <div class="text-[10px] text-slate-400">Флот в час</div>
+              <div class="text-sm font-black text-cyan-200">${scouted ? fmtNum(fleetH) : '???'}</div>
+            </div>
+            <div class="ig-aos-stat">
+              <div class="text-[10px] text-slate-400">Обломки в час</div>
+              <div class="text-sm font-black text-amber-300">${scouted ? fmtNum(scrapH) : '???'}</div>
+            </div>
+            <div class="ig-aos-stat">
+              <div class="text-[10px] text-slate-400">Цена след. ур.</div>
+              <div class="text-sm font-black text-emerald-300">${fmtNum(upgCost)} обл.</div>
+            </div>
+          </div>
+
+          ${node.owner === 'pirate' ? `<div class="text-[11px] text-amber-200 bg-amber-950/50 border border-amber-400/45 rounded-xl p-2.5">⚡ Стоимость атаки на пиратов: <strong>${IG_PIRATE_ENERGY_COST} энергии</strong>. Награда: обломки, 5–15 кристаллов, 2–5 фрагментов и артефакт.</div>` : ''}
+          ${node.isBlackHole ? `<div class="text-[11px] text-purple-200 bg-purple-950/50 border border-purple-400/45 rounded-xl p-2.5">⚡ Стоимость атаки: <strong>${IG_BH_ENERGY_COST} энергии</strong>. Чёрная дыра не захватывается как планета и не входит в лимит нейтральных (50/24ч).</div>` : ''}
+
+          <div class="ig-aos-card px-3 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
+            <div class="text-xs text-slate-200">
+              <span class="text-slate-400">Следующий уровень (${lvl + 1}):</span>
+              <div class="font-extrabold text-amber-200">Флот/ч +${fmtNum(dFleetH)} <span class="text-slate-400">•</span> Обломки/ч +${fmtNum(dScrapH)}</div>
+            </div>
+            ${isMine && !node.isBlackHole ? `<button type="button" id="btn-info-upg-planet" class="ig-aos-gold-btn px-4 py-2 text-xs uppercase tracking-wider ${canUpg ? '' : 'opacity-60'}">Улучшить</button>` : ''}
+          </div>
+        </div>
+      `);
+
+      const upgBtn = document.getElementById('btn-info-upg-planet');
+      if (upgBtn) {
+        upgBtn.onclick = () => {
+          if (typeof upgradePlanet === 'function') {
+            upgradePlanet(node.id);
+            openPlanetInfoModal(node.id);
+          }
+        };
+      }
+    }
+    window.openPlanetInfoModal = openPlanetInfoModal;
+    window.crackMeteoriteBox = crackMeteoriteBox;
+    window.crackAllMeteorites = crackAllMeteorites;
+
+    document.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-planet-info]');
+      if (btn) {
+        ev.stopPropagation();
+        openPlanetInfoModal(btn.dataset.planetInfo);
+      }
+      const mBtn = ev.target.closest('[data-crack-met]');
+      if (mBtn) {
+        ev.stopPropagation();
+        crackMeteoriteBox(mBtn.dataset.crackMet);
+      }
+      const maBtn = ev.target.closest('#btn-crack-all-mets');
+      if (maBtn) {
+        ev.stopPropagation();
+        crackAllMeteorites();
+      }
+    });
+
+    // Live ping measurement every 10 seconds
+    window.__igPingMs = 0;
+    function measureIgPing() {
+      const t0 = performance.now();
+      fetch('/api/wipe-check', { cache: 'no-store' })
+        .then(() => {
+          const ms = Math.max(1, Math.round(performance.now() - t0));
+          window.__igPingMs = ms;
+          const el = document.getElementById('hud-ping-pill');
+          if (el) {
+            el.textContent = '● ' + ms + 'мс';
+            el.className = 'hidden sm:flex items-center gap-1 text-[10px] font-bold ' + (ms < 120 ? 'text-emerald-300' : (ms < 300 ? 'text-amber-300' : 'text-rose-300'));
+          }
+        })
+        .catch(() => {});
+    }
+    setTimeout(measureIgPing, 1500);
+    setInterval(measureIgPing, 10000);
+
     function viewInventory() {
       const rarityWeight = { legendary: 3, rare: 2, common: 1 };
       let items = [...state.inventory];
@@ -7537,8 +8393,32 @@
       if (invSort === 'category') items.sort((a, b) => a.category.localeCompare(b.category) || (b.bonus - a.bonus));
       if (invSort === 'bonus') items.sort((a, b) => b.bonus - a.bonus);
 
+      ensureMeteorites();
+      const metSection = state.meteorites.length > 0 ? `
+        <div class="glass-panel rounded-2xl p-4 border border-amber-400/45 space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 class="text-sm font-extrabold text-amber-200">☄️ Метеориты-ящики (${state.meteorites.length})</h3>
+              <p class="text-[11px] text-slate-400">Разбейте метеорит из экспедиции, чтобы получить одежду в инвентарь.</p>
+            </div>
+            <button type="button" id="btn-crack-all-mets" class="px-3 py-1.5 rounded-xl text-xs font-extrabold bg-gradient-to-r from-amber-500 to-orange-500 text-space-950 shadow">Разбить все (${state.meteorites.length})</button>
+          </div>
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+            ${state.meteorites.slice(0, 12).map(m => `
+              <div class="rounded-xl bg-space-900/80 border border-amber-400/30 p-2.5 flex items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="text-xs font-bold text-white truncate">☄️ ${m.name}</div>
+                  <div class="text-[10px] text-slate-400">Шансы: ${m.chances?.common ?? 70}%/${m.chances?.rare ?? 24}%/${m.chances?.legendary ?? 6}%</div>
+                </div>
+                <button type="button" data-crack-met="${m.id}" class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-amber-500/25 hover:bg-amber-500/40 border border-amber-400/50 text-amber-200 shrink-0">Разбить</button>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      ` : '';
       return `
         <div class="space-y-4">
+          ${metSection}
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 class="text-xl sm:text-2xl font-extrabold text-white">Одежда и инвентарь Императора</h2>
@@ -7921,11 +8801,11 @@
             </div>
             <div class="grid grid-cols-2 gap-2 text-xs pt-1 border-t border-indigo-400/15">
               <div class="flex justify-between rounded-lg bg-space-900/50 px-3 py-1.5">
-                <span class="text-slate-300">Трофей в атаке (талант):</span>
+                <span class="text-slate-300">Добыча в атаке (талант):</span>
                 <strong class="text-amber-300">+${bonuses.lootAttack || 0}%</strong>
               </div>
               <div class="flex justify-between rounded-lg bg-space-900/50 px-3 py-1.5">
-                <span class="text-slate-300">Трофей в защите (талант):</span>
+                <span class="text-slate-300">Добыча в защите (талант):</span>
                 <strong class="text-emerald-300">+${bonuses.lootDefense || 0}%</strong>
               </div>
             </div>
@@ -8786,8 +9666,8 @@
       defense: 'Защита',
       production: 'Добыча',
       speed: 'Скорость',
-      lootAttack: 'Трофей (атака)',
-      lootDefense: 'Трофей (защита)'
+      lootAttack: 'Добыча (атака)',
+      lootDefense: 'Добыча (защита)'
     };
 
     function ensureBonusPlanets() {
@@ -9379,6 +10259,7 @@
 
     function startBlackHoleRally(level, minutes, shipCount) {
       ensureRadiationState();
+      if (!spendEnergy(IG_BH_ENERGY_COST, 'атака на чёрную дыру')) return;
       const lvl = Math.max(1, Math.min(10, Number(level) || 1));
       const mins = [10, 30, 60].includes(Number(minutes)) ? Number(minutes) : 10;
       const cap = state.planets.find(p => p.isCapital) || state.planets[0];
