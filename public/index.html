@@ -599,31 +599,44 @@
     // 2.5. 3D GALAXY GENERATOR (Single Island Galaxy: 120 Planets / Strongholds)
     // =========================================================================
     const GALAXY_ISLAND_COUNT = 120; // Planets in Galaxy #1 (and ~100 in each neighbor galaxy)
-    const GALAXY_COUNT = 20;
+    const GALAXY_COUNT = 30;
+    const GALAXY_BELT_RX = 252; // 1.5x larger than previous 168 (225 * 1.12)
+    const GALAXY_BELT_RZ = 207; // 1.5x larger than previous 138 (225 * 0.92)
     const GALAXY_NAMES = [
       'Остров Ориона', 'Архипелаг Лиры', 'Предел Веги', 'Пояс Феникса', 'Сектор Драко',
       'Туманность Крио', 'Бастион Кроноса', 'Рубеж Альта', 'Звезда Нова', 'Кольцо Солис',
       'Край Эфира', 'Врата Зета', 'Облако Мира', 'Купол Тарс', 'Корона Игнис',
-      'Раскол Корв', 'Сфера Фотон', 'Хребет Сена', 'Глубина Небула', 'Пульсар Ария'
+      'Раскол Корв', 'Сфера Фотон', 'Хребет Сена', 'Глубина Небула', 'Пульсар Ария',
+      'Сектор Веспер', 'Туманность Эхо', 'Предел Хрон', 'Кольцо Атлас', 'Звезда Сигнус',
+      'Бастион Орбит', 'Пояс Квазар', 'Глубина Титан', 'Край Нексус', 'Корона Люмен'
     ];
     const GALAXY_OFFSETS = (() => {
       const offs = { 1: { x: 0, y: 0, z: 0 } };
-      // Ring 1: galaxies 2..7 around center (radius 410 for 2x-sized islands)
+      // Ring 1: galaxies 2..7 around center (radius 620 for 1.5x enlarged islands)
       for (let i = 0; i < 6; i++) {
         const a = (i / 6) * Math.PI * 2;
         offs[2 + i] = {
-          x: Math.round(Math.cos(a) * 410),
-          y: Math.round(Math.sin(i * 1.9) * 18),
-          z: Math.round(Math.sin(a) * 410)
+          x: Math.round(Math.cos(a) * 620),
+          y: Math.round(Math.sin(i * 1.9) * 24),
+          z: Math.round(Math.sin(a) * 620)
         };
       }
-      // Ring 2: galaxies 8..20 around Ring 1 (radius 810, non-overlapping)
-      for (let i = 0; i < 13; i++) {
-        const a = (i / 13) * Math.PI * 2 + 0.24;
+      // Ring 2: galaxies 8..19 around Ring 1 (radius 1220, non-overlapping)
+      for (let i = 0; i < 12; i++) {
+        const a = (i / 12) * Math.PI * 2 + 0.24;
         offs[8 + i] = {
-          x: Math.round(Math.cos(a) * 810),
-          y: Math.round(Math.cos(i * 1.7) * 26),
-          z: Math.round(Math.sin(a) * 810)
+          x: Math.round(Math.cos(a) * 1220),
+          y: Math.round(Math.cos(i * 1.7) * 32),
+          z: Math.round(Math.sin(a) * 1220)
+        };
+      }
+      // Ring 3: galaxies 20..30 around Ring 2 (radius 1840, non-overlapping)
+      for (let i = 0; i < 11; i++) {
+        const a = (i / 11) * Math.PI * 2 + 0.14;
+        offs[20 + i] = {
+          x: Math.round(Math.cos(a) * 1840),
+          y: Math.round(Math.sin(i * 1.5) * 38),
+          z: Math.round(Math.sin(a) * 1840)
         };
       }
       return offs;
@@ -637,8 +650,8 @@
       if (node._global) return { x: node.x3 || 0, y: node.y3 || 0, z: node.z3 || 0 };
       let lx = node.x3 || 0;
       let lz = node.z3 || 0;
-      // Keep every planet strictly INSIDE the debris belt ellipse (BELT_RX=168, BELT_RZ=138)
-      const eR = Math.hypot(lx / 168, lz / 138);
+      // Keep every planet strictly INSIDE the enlarged debris belt ellipse
+      const eR = Math.hypot(lx / GALAXY_BELT_RX, lz / GALAXY_BELT_RZ);
       if (eR > 0.78) {
         const sc = 0.78 / eR;
         lx *= sc;
@@ -686,22 +699,22 @@
 
         let minR, maxR, maxY, level, isEmpty;
         if (i < 22) {
-          minR = hasTerra ? 22 : 8; maxR = 52; maxY = 7;
+          minR = hasTerra ? 33 : 12; maxR = 78; maxY = 9;
           level = 1;
           isEmpty = true;
         } else if (i < Math.floor(toGen * 0.62)) {
-          minR = 50; maxR = 100; maxY = 11;
+          minR = 75; maxR = 150; maxY = 14;
           const roll = Math.random();
           level = roll < 0.45 ? 1 : (roll < 0.80 ? 2 : 3);
           isEmpty = true;
         } else {
-          minR = 96; maxR = 152; maxY = 15;
+          minR = 144; maxR = 228; maxY = 19;
           const roll = Math.random();
           level = roll < 0.25 ? 2 : (roll < 0.55 ? 3 : (roll < 0.80 ? 4 : (roll < 0.94 ? 5 : 6)));
           isEmpty = true;
         }
 
-        const pos = randomPointInIsland(placed, minR, maxR, maxY, 12.4);
+        const pos = randomPointInIsland(placed, minR, maxR, maxY, 18.6);
         placed.push(pos);
 
         const prefix = SECTOR_PREFIXES[i % SECTOR_PREFIXES.length];
@@ -1536,17 +1549,42 @@
       state.planets.forEach(p => { p.name = stripDigits(p.name); });
       state.galaxyTargets.forEach(t => { t.name = stripDigits(t.name); });
       const terra = state.planets.find(p => p.id === 'terra-1');
-      if (terra) { terra.name = 'Терра'; terra.x = 50; terra.y = 50; terra.x3 = 0; terra.y3 = 0; terra.z3 = 0; terra.galaxyId = 1; terra.isCapital = true; }
+      if (terra) {
+        terra.name = 'Терра';
+        if (typeof terra.x !== 'number') terra.x = 50;
+        if (typeof terra.y !== 'number') terra.y = 50;
+        if (typeof terra.x3 !== 'number') terra.x3 = 0;
+        if (typeof terra.y3 !== 'number') terra.y3 = 0;
+        if (typeof terra.z3 !== 'number') terra.z3 = 0;
+        if (!terra.galaxyId) terra.galaxyId = 1;
+        terra.isCapital = true;
+      }
       state.planets.forEach(p => { if (!p.galaxyId) p.galaxyId = 1; });
+      // Scale existing saved galaxy coordinates by 1.5x ONCE so saved planets expand naturally
+      if (!state._galaxyScaled15) {
+        state.planets.forEach(p => {
+          if (!p._global && typeof p.x3 === 'number' && typeof p.z3 === 'number') {
+            p.x3 = +(p.x3 * 1.5).toFixed(2);
+            p.z3 = +(p.z3 * 1.5).toFixed(2);
+          }
+        });
+        state.galaxyTargets.forEach(t => {
+          if (!t._global && typeof t.x3 === 'number' && typeof t.z3 === 'number') {
+            t.x3 = +(t.x3 * 1.5).toFixed(2);
+            t.z3 = +(t.z3 * 1.5).toFixed(2);
+          }
+        });
+        state._galaxyScaled15 = true;
+      }
       const existingGalaxyIds = new Set(state.galaxyTargets.map(t => t.galaxyId));
       const needsAllGalaxies = existingGalaxyIds.size < GALAXY_COUNT;
       if (needsAllGalaxies) {
         const existingIds = new Set(state.planets.map(p => p.id));
-        const g1Existing = state.galaxyTargets.filter(t => t.galaxyId === 1);
         let merged = [];
         for (let g = 1; g <= GALAXY_COUNT; g++) {
-          if (g === 1 && g1Existing.length >= 60) {
-            merged = merged.concat(g1Existing);
+          const gExisting = state.galaxyTargets.filter(t => (t.galaxyId || 1) === g);
+          if (gExisting.length >= 60) {
+            merged = merged.concat(gExisting);
           } else {
             merged = merged.concat(generateSingleGalaxyTargets(g, g === 1 ? GALAXY_ISLAND_COUNT : 100));
           }
@@ -3050,7 +3088,117 @@
           } else if (fl.type === 'scout' || fl.type === 'bot_scout') {
             resolveScout(fl);
           } else if (fl.type === 'bot_attack') {
-          if (typeof isPlayerShielded === 'function' && isPlayerShielded()) {
+          // Pirate planets: 2x size + Fibonacci metallic spikes + 2 crossed Jupiter-like banded rings (90 deg apart)
+      const pirateNodes = allNodes.filter(n => n.owner === 'pirate');
+      if (pirateNodes.length > 0) {
+        if (!window.__igTexCache) window.__igTexCache = {};
+        const pirateRingTex = window.__igTexCache.pirateRingTex || (window.__igTexCache.pirateRingTex = (() => {
+          const W = 256, H = 16;
+          const c = document.createElement('canvas'); c.width = W; c.height = H;
+          const ctx = c.getContext('2d');
+          const bands = [
+            [0.00, 'rgba(120,53,15,0)'],
+            [0.08, 'rgba(180,83,9,0.52)'],
+            [0.18, 'rgba(245,158,11,0.78)'],
+            [0.27, 'rgba(120,53,15,0.42)'],
+            [0.36, 'rgba(253,230,138,0.82)'],
+            [0.45, 'rgba(217,119,6,0.72)'],
+            [0.54, 'rgba(92,40,12,0.28)'],
+            [0.62, 'rgba(251,191,36,0.85)'],
+            [0.72, 'rgba(194,65,12,0.68)'],
+            [0.82, 'rgba(254,243,199,0.62)'],
+            [0.92, 'rgba(146,64,14,0.38)'],
+            [1.00, 'rgba(120,53,15,0)']
+          ];
+          const g = ctx.createLinearGradient(0, 0, W, 0);
+          bands.forEach(([pos, col]) => g.addColorStop(pos, col));
+          ctx.fillStyle = g;
+          ctx.fillRect(0, 0, W, H);
+          const tex = new THREE.CanvasTexture(c);
+          tex.wrapS = THREE.ClampToEdgeWrapping;
+          tex.wrapT = THREE.RepeatWrapping;
+          return tex;
+        })());
+
+        const innerR = 1.38, outerR = 2.08;
+        const pRingGeo = new THREE.RingGeometry(innerR, outerR, 48, 1);
+        // Remap UVs radially so Jupiter stripes wrap concentrically around the ring
+        const rPos = pRingGeo.attributes.position;
+        const rUv = pRingGeo.attributes.uv;
+        const tmpV = new THREE.Vector3();
+        for (let i = 0; i < rPos.count; i++) {
+          tmpV.fromBufferAttribute(rPos, i);
+          const rad = Math.hypot(tmpV.x, tmpV.y);
+          const u = Math.max(0, Math.min(1, (rad - innerR) / (outerR - innerR)));
+          rUv.setXY(i, u, 0.5);
+        }
+        rUv.needsUpdate = true;
+        const pRingMat = new THREE.MeshBasicMaterial({
+          map: pirateRingTex,
+          side: THREE.DoubleSide,
+          transparent: true,
+          opacity: 0.78,
+          depthWrite: false
+        });
+
+        // Sharp forged gunmetal-bronze spikes (14 per pirate planet via single InstancedMesh)
+        const SPIKES_PER_PIRATE = 14;
+        const spikeGeo = new THREE.ConeGeometry(0.14, 0.62, 6);
+        spikeGeo.translate(0, 0.31, 0);
+        const spikeMat = new THREE.MeshStandardMaterial({
+          color: 0x3b2614,
+          emissive: 0x92400e,
+          emissiveIntensity: 0.5,
+          metalness: 0.78,
+          roughness: 0.36
+        });
+        const spikeInst = new THREE.InstancedMesh(spikeGeo, spikeMat, pirateNodes.length * SPIKES_PER_PIRATE);
+        const upVec = new THREE.Vector3(0, 1, 0);
+        const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+        const spDummy = new THREE.Object3D();
+        let spIdx = 0;
+
+        pirateNodes.forEach((n, pIdx) => {
+          const wp = getWorldPos(n);
+          const baseRad = 1.15 + n.level * 0.22;
+          const radius = baseRad * 2.0;
+
+          // Two perpendicular crossed Jupiter rings (90 deg apart)
+          const rGrp = new THREE.Group();
+          rGrp.position.set(wp.x, wp.y, wp.z);
+          rGrp.rotation.set(0.32, pIdx * 0.7, 0.22);
+          const ringA = new THREE.Mesh(pRingGeo, pRingMat);
+          ringA.rotation.x = Math.PI / 2;
+          ringA.scale.setScalar(radius);
+          const ringB = new THREE.Mesh(pRingGeo, pRingMat);
+          ringB.rotation.y = Math.PI / 2;
+          ringB.scale.setScalar(radius * 0.96);
+          rGrp.add(ringA);
+          rGrp.add(ringB);
+          scene.add(rGrp);
+
+          // Fibonacci sphere spike distribution poking outward along normals
+          for (let s = 0; s < SPIKES_PER_PIRATE; s++) {
+            const y = 1 - (s / (SPIKES_PER_PIRATE - 1)) * 2;
+            const rr = Math.sqrt(Math.max(0, 1 - y * y));
+            const theta = goldenAngle * s;
+            const dir = new THREE.Vector3(Math.cos(theta) * rr, y, Math.sin(theta) * rr).normalize();
+            spDummy.position.set(
+              wp.x + dir.x * (radius * 0.92),
+              wp.y + dir.y * (radius * 0.92),
+              wp.z + dir.z * (radius * 0.92)
+            );
+            spDummy.quaternion.setFromUnitVectors(upVec, dir);
+            spDummy.scale.setScalar(radius * 0.92);
+            spDummy.updateMatrix();
+            spikeInst.setMatrixAt(spIdx++, spDummy.matrix);
+          }
+        });
+        spikeInst.instanceMatrix.needsUpdate = true;
+        scene.add(spikeInst);
+      }
+
+      if (typeof isPlayerShielded === 'function' && isPlayerShielded()) {
             showThrottledToast('shield_block', '🛡 Щит отразил атаку!', `Вражеский флот (${fmtNum(fl.ships)} кор.) отбит щитом.`, 'cyan', 20000);
             return;
           }
@@ -4772,11 +4920,11 @@
       },
       neutral: {
         id: 'neutral', label: 'Нейтральная (серая)', short: 'Нейтральные',
-        base: '#7b8794', dark: '#334155', light: '#cbd5e1', cloud: 'rgba(226,232,240,0.14)',
-        hex: 0x94a3b8, emissive: 0x1e293b, glow: 0x94a3b8, ring: 0xcbd5e1,
-        dot: 'bg-slate-400', text: 'text-slate-300', badge: 'bg-slate-600/35 text-slate-200',
-        border: 'border-slate-400/45', lbl: 'bg-slate-900/90 text-slate-200 border-slate-400/50',
-        sphere: 'radial-gradient(circle at 32% 30%, #cbd5e1 0%, #64748b 52%, #1e293b 100%)'
+        base: '#808080', dark: '#404040', light: '#b8b8b8', cloud: 'rgba(220,220,220,0.12)',
+        hex: 0x808080, emissive: 0x262626, glow: 0x999999, ring: 0xb8b8b8,
+        dot: 'bg-neutral-400', text: 'text-neutral-300', badge: 'bg-neutral-700/40 text-neutral-200',
+        border: 'border-neutral-400/45', lbl: 'bg-neutral-900/90 text-neutral-200 border-neutral-400/50',
+        sphere: 'radial-gradient(circle at 32% 30%, #c0c0c0 0%, #787878 52%, #303030 100%)'
       },
       ally: {
         id: 'ally', label: 'Союзная планета', short: 'Союзники',
@@ -5390,8 +5538,8 @@
           return s / 233280;
         };
       }
-      const BELT_RX = 150 * 1.12;
-      const BELT_RZ = 150 * 0.92;
+      const BELT_RX = GALAXY_BELT_RX;
+      const BELT_RZ = GALAXY_BELT_RZ;
       const galaxyGatesMap = {};
       const allGiantAsteroids = [];
 
@@ -5431,7 +5579,7 @@
         const rnd = seededRand(g * 313 + 7);
 
         // Dense debris belt rocks encircling the 120-planet galaxy, leaving 5-8 narrow gates
-        const rockSlots = 96;
+        const rockSlots = 132;
         for (let s = 0; s < rockSlots; s++) {
           const ang = (s / rockSlots) * Math.PI * 2;
           if (isAngleInGate(ang, gates)) continue;
@@ -5465,7 +5613,7 @@
         for (let b = 0; b < bigCount; b++) {
           for (let attempt = 0; attempt < 45; attempt++) {
             const ang = rnd() * Math.PI * 2;
-            const dist = 28 + rnd() * 102;
+            const dist = 42 + rnd() * 153;
             const ax = off.x + Math.cos(ang) * dist;
             const az = off.z + Math.sin(ang) * dist * 0.85;
             const rad = 6.5 + rnd() * 8.5;
@@ -5747,25 +5895,25 @@
         return tex;
       };
       const tunnelPalettes = [
-        { stroke: '#3b82f6', glow: '#2563eb', hex: 0x3b82f6, wire: 0x93c5fd },
-        { stroke: '#22d3ee', glow: '#0284c7', hex: 0x38bdf8, wire: 0xbae6fd },
-        { stroke: '#6366f1', glow: '#4f46e5', hex: 0x6366f1, wire: 0xa5b4fc },
-        { stroke: '#60a5fa', glow: '#1d4ed8', hex: 0x60a5fa, wire: 0xdbeafe },
-        { stroke: '#818cf8', glow: '#7c3aed', hex: 0x818cf8, wire: 0xc4b5fd }
+        { stroke: '#5b21b6', glow: '#3b0764', hex: 0x581c87, wire: 0x7e22ce },
+        { stroke: '#6b21a8', glow: '#2e1065', hex: 0x4c1d95, wire: 0x9333ea },
+        { stroke: '#4c1d95', glow: '#1e1b4b', hex: 0x3b0764, wire: 0x6d28d9 },
+        { stroke: '#7e22ce', glow: '#3b0764', hex: 0x5b21b6, wire: 0xa855f7 },
+        { stroke: '#4338ca', glow: '#2e1065', hex: 0x312e81, wire: 0x6366f1 }
       ];
       if (!window.__igTexCache) window.__igTexCache = {};
-      const tunnelGridTexs = window.__igTexCache.tunnelGridTexs || (window.__igTexCache.tunnelGridTexs = tunnelPalettes.map(p => mkTunnelGridTex(p.stroke, p.glow)));
+      // Versioned cache key so dark purple tunnel textures refresh cleanly
+      const tunnelGridTexs = window.__igTexCache.tunnelGridTexsPurple || (window.__igTexCache.tunnelGridTexsPurple = tunnelPalettes.map(p => mkTunnelGridTex(p.stroke, p.glow)));
       const railMat = new THREE.LineBasicMaterial({
-        color: 0x93c5fd,
+        color: 0x6d28d9,
         transparent: true,
-        opacity: 0.22
+        opacity: 0.35
       });
       const collarGeo = new THREE.TorusGeometry(4.9, 0.34, 6, 20);
       const collarMat = new THREE.MeshBasicMaterial({
-        color: 0x93c5fd,
+        color: 0x7e22ce,
         transparent: true,
-        opacity: 0.56,
-        blending: THREE.AdditiveBlending
+        opacity: 0.62
       });
       const collarMatrices = [];
       const colDummy = new THREE.Object3D();
@@ -5777,7 +5925,7 @@
           .sort((u, v) => u.d - v.d)
           .slice(0, a.g === 1 ? 6 : 3);
         neighbors.forEach(({ b, d }) => {
-          if (d > 580) return;
+          if (d > 920) return;
           const key = a.g < b.g ? `${a.g}-${b.g}` : `${b.g}-${a.g}`;
           if (bridgeEdges.has(key)) return;
           bridgeEdges.add(key);
@@ -5825,10 +5973,9 @@
             map: tTex,
             color: pal.hex,
             transparent: true,
-            opacity: 0.82,
+            opacity: 0.78,
             side: THREE.DoubleSide,
-            depthWrite: false,
-            blending: THREE.AdditiveBlending
+            depthWrite: false
           });
           const tube = new THREE.Mesh(gridTubeGeo, gridTubeMat);
           scene.add(tube);
@@ -5837,9 +5984,8 @@
             color: pal.wire,
             wireframe: true,
             transparent: true,
-            opacity: 0.16,
-            depthWrite: false,
-            blending: THREE.AdditiveBlending
+            opacity: 0.24,
+            depthWrite: false
           });
           const wireTube = new THREE.Mesh(gridTubeGeo, wireMat);
           scene.add(wireTube);
@@ -5906,7 +6052,7 @@
           if (n.id === 'terra-1') return 4.6;
           if (n.isMine) return n.isCapital ? 4.0 : (2.65 + Math.min(8, n.level || 1) * 0.08);
           const b = 1.15 + (n.level || 1) * 0.22;
-          return n.isBonus ? b * 2.0 : b;
+          return (n.isBonus || n.owner === 'pirate') ? b * 2.0 : b;
         };
         const byGal = {};
         const seenIds = new Set();
@@ -5945,7 +6091,7 @@
                     B.n.z3 = +((B.n.z3 || 0) + uz * push * 0.5).toFixed(2);
                   }
                   [A.n, B.n].forEach(pn => {
-                    const eR = Math.hypot((pn.x3 || 0) / 168, (pn.z3 || 0) / 138);
+                    const eR = Math.hypot((pn.x3 || 0) / GALAXY_BELT_RX, (pn.z3 || 0) / GALAXY_BELT_RZ);
                     if (eR > 0.78) {
                       const sc = 0.78 / eR;
                       pn.x3 = +((pn.x3 || 0) * sc).toFixed(2);
@@ -5960,6 +6106,7 @@
           }
         });
         window.__igOverlapFixedSig = state.planets.length + ':' + state.galaxyTargets.length;
+        if (typeof saveState === 'function') saveState();
       }
       const allNodes = [
         ...state.planets.map(p => ({ ...p, isMine: true })),
@@ -6005,7 +6152,7 @@
           const baseRad = isTerra ? 3.8 : (n.isMine ? (n.isCapital ? 3.1 : (2.55 + Math.min(8, n.level) * 0.08)) : (1.15 + n.level * 0.22));
           const radius = n.isBlackHole
             ? Math.min(9.5, 6.2 + Math.min(12, n.level) * 0.26) // Sleek normalized black hole size matching planets
-            : (n.isBonus ? baseRad * 2.0 : baseRad);
+            : ((n.isBonus || n.owner === 'pirate') ? baseRad * 2.0 : baseRad);
           dummy.position.set(wp.x, wp.y, wp.z);
           dummy.rotation.set(0, idx * 0.7, 0);
           dummy.scale.setScalar(radius);
@@ -6785,7 +6932,7 @@
       const onWheelZoom = (e) => {
         e.preventDefault();
         const factor = e.deltaY > 0 ? 1.14 : 0.87;
-        orbit.targetRadius = Math.max(32, Math.min(2400, orbit.targetRadius * factor));
+        orbit.targetRadius = Math.max(32, Math.min(4600, orbit.targetRadius * factor));
       };
       wrap.addEventListener('wheel', onWheelZoom, { passive: false });
       wrap.addEventListener('touchstart', (e) => {
@@ -6800,7 +6947,7 @@
           isDragging = false;
           const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
           if (lastPinchDist !== null && d > 1) {
-            orbit.targetRadius = Math.max(32, Math.min(2400, orbit.targetRadius * (lastPinchDist / d)));
+            orbit.targetRadius = Math.max(32, Math.min(4600, orbit.targetRadius * (lastPinchDist / d)));
           }
           lastPinchDist = d;
         }
@@ -8702,7 +8849,7 @@
       });
 
       // Ensure 3-4 bonus planets per galaxy (1..GALAXY_COUNT)
-      const gCount = typeof GALAXY_COUNT !== 'undefined' ? GALAXY_COUNT : 10;
+      const gCount = typeof GALAXY_COUNT !== 'undefined' ? GALAXY_COUNT : 30;
       for (let g = 1; g <= gCount; g++) {
         const existingInTargets = state.galaxyTargets.filter(t => t.isBonus && (t.galaxyId || 1) === g).length;
         const existingInMine = state.planets.filter(p => p.isBonus && (p.galaxyId || 1) === g).length;
@@ -9161,7 +9308,7 @@
 
     function ensureBlackHoles() {
       if (!state || !Array.isArray(state.galaxyTargets)) return;
-      const gCount = typeof GALAXY_COUNT !== 'undefined' ? GALAXY_COUNT : 20;
+      const gCount = typeof GALAXY_COUNT !== 'undefined' ? GALAXY_COUNT : 30;
       let changed = false;
       for (let g = 1; g <= gCount; g++) {
         const gBhs = state.galaxyTargets.filter(t => t.isBlackHole && (t.galaxyId || 1) === g);
