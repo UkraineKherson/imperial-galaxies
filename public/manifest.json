@@ -4,7 +4,8 @@
   "description": "Одна планета. Бесконечная галактика. Один император.",
   "start_url": "/",
   "display": "standalone",
-  "orientation": "landscape",
+  "orientation": "any",
   "background_color": "#050918",
-  "theme_color": "#0c152e"
+  "theme_color": "#0c152e",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
 }
