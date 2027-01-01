@@ -635,7 +635,16 @@
       const off = getGalaxyOffset(node.galaxyId || 1);
       // If coordinates are already globalized (has _global), return directly
       if (node._global) return { x: node.x3 || 0, y: node.y3 || 0, z: node.z3 || 0 };
-      return { x: (node.x3 || 0) + off.x, y: (node.y3 || 0) + off.y, z: (node.z3 || 0) + off.z };
+      let lx = node.x3 || 0;
+      let lz = node.z3 || 0;
+      // Keep every planet strictly INSIDE the debris belt ellipse (BELT_RX=168, BELT_RZ=138)
+      const eR = Math.hypot(lx / 168, lz / 138);
+      if (eR > 0.78) {
+        const sc = 0.78 / eR;
+        lx *= sc;
+        lz *= sc;
+      }
+      return { x: lx + off.x, y: (node.y3 || 0) + off.y, z: lz + off.z };
     }
     const GALAXY_THEMES = ['ice', 'amber', 'cyan', 'crimson', 'violet', 'gold', 'emerald'];
     const SECTOR_PREFIXES = ['Ария', 'Лира', 'Норд', 'Вега', 'Кель', 'Орион', 'Сена', 'Мира', 'Вектор', 'Небула', 'Крио', 'Игнис', 'Солис', 'Тарс', 'Зета', 'Альта', 'Драко', 'Нова', 'Корв', 'Фотон'];
@@ -790,9 +799,41 @@
     }
 
     function isProtectedByRatingRule(attackerRating, defenderRating) {
-      // Cannot attack someone whose rating is 3x weaker than attacker
+      // True when attacker power is 3x+ stronger than defender power
       if (defenderRating <= 0) return false;
       return attackerRating > defenderRating * GAME_CONFIG.ratingProtectRatio;
+    }
+    function isTargetWeakVsMe(target) {
+      if (!target || target.owner !== 'bot' || !target.ownerId) return false;
+      const bot = state.bots.find(b => b.id === target.ownerId);
+      if (!bot) return false;
+      return isProtectedByRatingRule(getPlayerRating(), getBotRating(bot));
+    }
+    function getWeakTargetFleetCap(target, rawAvail) {
+      const enemyStats = typeof getTargetOwnerCombatStats === 'function' ? getTargetOwnerCombatStats(target) : null;
+      const defMult = enemyStats ? (enemyStats.defMult || 1) : 1;
+      const lvlDefPct = ((target.level || 1) - 1) * ((GAME_CONFIG.planetDefenseBonusPerLevel || 0.08) * 100);
+      const totalDefPct = 100 + lvlDefPct + Math.max(0, (defMult - 1) * 100);
+      const capByPlanetDef = Math.max(1, Math.floor((target.fleet || 0) * (totalDefPct / 100)));
+      return {
+        cap: Math.max(1, Math.min(Math.max(1, rawAvail), capByPlanetDef)),
+        totalDefPct: Math.round(totalDefPct),
+        capByPlanetDef
+      };
+    }
+    function getActiveAttacksOnOwner(ownerId) {
+      if (!ownerId) return 0;
+      return state.flights.filter(f => f.type === 'attack' && !f.ownerId && (() => {
+        const t = state.galaxyTargets.find(x => x.id === f.targetId);
+        return t && t.ownerId === ownerId;
+      })()).length;
+    }
+    function getActiveScoutsOnOwner(ownerId) {
+      if (!ownerId) return 0;
+      return state.flights.filter(f => f.type === 'scout' && !f.ownerId && (() => {
+        const t = state.galaxyTargets.find(x => x.id === f.targetId);
+        return t && t.ownerId === ownerId;
+      })()).length;
     }
 
     const SMART_BOT_NAMES = [
@@ -1351,7 +1392,15 @@
         if (v.account) state.account = JSON.parse(JSON.stringify(v.account));
         if (v.playerName) state.playerName = v.playerName;
         if (Array.isArray(v.inventory)) state.inventory = JSON.parse(JSON.stringify(v.inventory));
-        if (v.equipped && typeof v.equipped === 'object') state.equipped = JSON.parse(JSON.stringify(v.equipped));
+        if (v.equipped && typeof v.equipped === 'object') {
+          const restoredEq = JSON.parse(JSON.stringify(v.equipped));
+          const invIds = new Set((state.inventory || []).map(it => it && it.id));
+          ['attack', 'defense', 'production', 'speed'].forEach(cat => {
+            if (!Array.isArray(restoredEq[cat])) restoredEq[cat] = [];
+            restoredEq[cat] = restoredEq[cat].filter(id => id && (invIds.size === 0 || invIds.has(id)));
+          });
+          state.equipped = restoredEq;
+        }
         if (typeof v.shards === 'number') state.shards = Math.max(0, Math.floor(v.shards));
         if (v.radiations && typeof v.radiations === 'object') state.radiations = JSON.parse(JSON.stringify(v.radiations));
         if (v.activeRadiations && typeof v.activeRadiations === 'object') state.activeRadiations = JSON.parse(JSON.stringify(v.activeRadiations));
@@ -2330,6 +2379,276 @@
     }
 
     // Modal helper
+    let __igMailTab = 'all';
+    function openMailPopupModal(tabOverride) {
+      if (tabOverride) __igMailTab = tabOverride;
+      const badge = document.getElementById('hud-mail-badge');
+      if (badge) { badge.classList.add('hidden'); badge.textContent = '0'; }
+
+      const allEv = Array.isArray(state.events) ? state.events : [];
+      const battleEv = allEv.filter(ev => !!ev.report || ev.type === 'victory' || ev.type === 'defeat');
+      const lootEv = allEv.filter(ev => ev.type === 'loot' || (ev.report && (ev.report.kind === 'pirate' || ev.report.kind === 'blackhole')) || /экспедиц|пират|чёрн.*дыр|вещь|предмет|трофей|артефакт/i.test(ev.text || ''));
+
+      const tabs = [
+        { id: 'all', label: `Все (${allEv.length})` },
+        { id: 'battles', label: `⚔️ Бои (${battleEv.length})` },
+        { id: 'loot', label: `🎁 Добыча (${lootEv.length})` }
+      ];
+      const list = __igMailTab === 'battles' ? battleEv : (__igMailTab === 'loot' ? lootEv : allEv);
+
+      const cardsHtml = list.length === 0
+        ? `<div class="rounded-xl bg-[#070f28]/80 border border-amber-400/20 p-6 text-center text-sm text-slate-400">Писем и отчётов пока нет.</div>`
+        : list.slice(0, 60).map(ev => {
+            const rep = ev.report;
+            const tStr = ev.ts ? new Date(ev.ts).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
+            const isWin = ev.type === 'victory' || (rep && rep.win);
+            const isLoss = ev.type === 'defeat' || (rep && rep.win === false);
+            const isLoot = ev.type === 'loot' || (rep && (rep.kind === 'pirate' || rep.kind === 'blackhole'));
+            const borderCls = isWin ? 'border-emerald-400/45 bg-emerald-950/25'
+              : isLoss ? 'border-rose-400/45 bg-rose-950/25'
+              : isLoot ? 'border-amber-400/45 bg-amber-950/20'
+              : 'border-amber-400/25 bg-[#0b1738]/90';
+            const icon = isWin ? '🏆' : (isLoss ? '💔' : (isLoot ? '🎁' : '📩'));
+            return `
+              <div class="rounded-xl border ${borderCls} px-3 py-2.5 shadow-md">
+                <div class="flex items-start justify-between gap-2">
+                  <div class="text-xs font-bold text-white leading-snug flex items-start gap-2">
+                    <span class="shrink-0 mt-0.5">${icon}</span>
+                    <span>${ev.text || ''}</span>
+                  </div>
+                  <span class="text-[10px] text-slate-400 whitespace-nowrap shrink-0">${tStr}</span>
+                </div>
+                ${rep ? `
+                  <div class="mt-2 grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[10px]">
+                    <div class="rounded-lg bg-black/35 border border-white/10 px-2 py-1 text-amber-200">⭐ Опыт: <strong class="text-white">+${fmtNum(rep.xp || 0)}</strong></div>
+                    <div class="rounded-lg bg-black/35 border border-white/10 px-2 py-1 text-emerald-200">💀 Убито: <strong class="text-white">${fmtNum(rep.killed || 0)}</strong></div>
+                    <div class="rounded-lg bg-black/35 border border-white/10 px-2 py-1 text-rose-200">💔 Потеряно: <strong class="text-white">${fmtNum(rep.lost || 0)}</strong></div>
+                    <div class="rounded-lg bg-black/35 border border-white/10 px-2 py-1 text-yellow-200">🪙 Золото: <strong class="text-white">+${fmtNum(rep.gold || rep.scrap || 0)}</strong></div>
+                  </div>
+                ` : ''}
+              </div>
+            `;
+          }).join('');
+
+      openModal(`
+        <div class="relative rounded-2xl border-2 border-[#d4a644] bg-gradient-to-b from-[#0f1f4a] to-[#08122e] shadow-[0_0_38px_rgba(212,166,68,0.28)] p-3 sm:p-4 text-white w-full max-w-2xl mx-auto">
+          <div class="flex items-center justify-between gap-3 rounded-xl border border-[#d4a644]/75 bg-[#091536] px-3 py-2 mb-3">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <div class="w-9 h-9 rounded-full border-2 border-[#d4a644] bg-amber-950/70 flex items-center justify-center text-base shrink-0">✉️</div>
+              <h3 class="text-base sm:text-lg font-extrabold text-amber-100 tracking-wide truncate">Почта и отчёты</h3>
+            </div>
+            <button type="button" id="btn-mail-close" class="w-9 h-9 rounded-lg border-2 border-[#d4a644] bg-gradient-to-b from-rose-600 to-rose-800 hover:from-rose-500 text-white text-lg font-black flex items-center justify-center shrink-0 transition" title="Закрыть">×</button>
+          </div>
+
+          <div class="grid grid-cols-3 gap-1 rounded-full bg-[#060e26] border border-[#d4a644]/40 p-1 mb-3">
+            ${tabs.map(t => `
+              <button type="button" data-mail-tab="${t.id}" class="px-2.5 py-1.5 rounded-full text-[11px] font-bold transition whitespace-nowrap ${
+                __igMailTab === t.id
+                  ? 'bg-gradient-to-b from-[#1e3776] to-[#112352] border border-[#e5c16a] text-amber-100 shadow-inner'
+                  : 'border border-transparent text-slate-300 hover:text-white'
+              }">${t.label}</button>
+            `).join('')}
+          </div>
+
+          <div class="max-h-[54vh] overflow-y-auto space-y-2 pr-0.5">
+            ${cardsHtml}
+          </div>
+        </div>
+      `);
+
+      const modalRoot = document.getElementById('modal-root') || document;
+      const closeB = document.getElementById('btn-mail-close');
+      if (closeB) closeB.onclick = () => closeModal();
+      modalRoot.querySelectorAll('[data-mail-tab]').forEach(b => {
+        b.onclick = () => { SoundFX.click(); openMailPopupModal(b.dataset.mailTab); };
+      });
+    }
+
+    let __igMyPlanetsTab = 'planets';
+    let __igEqPct = 100;
+
+    function simulateEqualize(pct) {
+      const budget = Math.floor((Number(state.scrap) || 0) * (pct / 100));
+      const pool = state.planets
+        .filter(p => !isPlanetUnderAttack(p.id))
+        .map(p => ({ id: p.id, name: p.name, level: p.level || 1, origLevel: p.level || 1 }));
+      if (pool.length === 0) {
+        return { budget, upgrades: 0, spent: 0, minCost: 0, maxNewLevel: 0, ops: [] };
+      }
+      const minCost = Math.min(...pool.map(p => getUpgradeCost(p.level)));
+      let rem = budget;
+      let spent = 0;
+      let upgrades = 0;
+      const ops = [];
+      let safety = 0;
+      while (safety++ < 500) {
+        pool.sort((a, b) => a.level - b.level);
+        const lowest = pool[0];
+        const cost = getUpgradeCost(lowest.level);
+        if (cost > rem) break;
+        rem -= cost;
+        spent += cost;
+        lowest.level += 1;
+        upgrades += 1;
+        ops.push({ id: lowest.id, cost });
+      }
+      const maxNewLevel = Math.max(...pool.map(p => p.level));
+      return { budget, upgrades, spent, minCost, maxNewLevel, ops, pool };
+    }
+
+    function openEqualizePlanetsModal(pctOverride) {
+      if (pctOverride) __igEqPct = pctOverride;
+      const sim = simulateEqualize(__igEqPct);
+      const pcts = [25, 50, 75, 100];
+      const msgHtml = sim.upgrades > 0
+        ? `Будет выполнено <strong class="text-lime-300">${sim.upgrades}</strong> улучшений на сумму <strong class="text-amber-300">${fmtNum(sim.spent)}</strong> (из бюджета ${fmtNum(sim.budget)}).`
+        : `<strong class="text-amber-200">${fmtNum(sim.budget)}</strong> недостаточно для одного улучшения. Самое дешёвое улучшение стоит <strong class="text-amber-300">${fmtNum(sim.minCost)}</strong>.`;
+
+      openModal(`
+        <div class="relative rounded-2xl border-2 border-[#d4a644] bg-gradient-to-b from-[#0f1f4a] to-[#08122e] shadow-[0_0_38px_rgba(212,166,68,0.32)] p-5 text-white w-full max-w-md mx-auto text-center">
+          <h3 class="text-xl font-extrabold text-amber-200 tracking-wide mb-4">Выровнять уровни планет</h3>
+
+          <div class="grid grid-cols-4 gap-1.5 rounded-xl bg-[#060e26] border border-[#d4a644]/40 p-1.5 mb-4">
+            ${pcts.map(v => `
+              <button type="button" data-eq-pct="${v}" class="py-2 rounded-lg text-xs font-extrabold transition ${
+                __igEqPct === v
+                  ? 'bg-gradient-to-b from-amber-300 to-amber-500 text-space-950 shadow-md'
+                  : 'bg-[#0d1a3d] text-slate-200 hover:text-white border border-white/5'
+              }">${v}%</button>
+            `).join('')}
+          </div>
+
+          <p class="text-xs sm:text-sm text-slate-200 leading-relaxed mb-5 min-h-[42px] flex items-center justify-center flex-wrap gap-1">${msgHtml}</p>
+
+          <div class="grid grid-cols-2 gap-3">
+            <button type="button" id="btn-eq-cancel" class="py-2.5 rounded-xl border border-slate-400/50 bg-gradient-to-b from-slate-600/80 to-slate-800 hover:from-slate-500 text-sm font-extrabold text-white transition">Отмена</button>
+            <button type="button" id="btn-eq-apply" class="py-2.5 rounded-xl border ${sim.upgrades > 0 ? 'border-amber-300/80 bg-gradient-to-b from-amber-500 to-amber-700 hover:from-amber-400 text-white shadow-lg' : 'border-amber-700/40 bg-amber-950/60 text-amber-200/40 cursor-not-allowed'} text-sm font-extrabold transition" ${sim.upgrades > 0 ? '' : 'disabled'}>Уравнять</button>
+          </div>
+        </div>
+      `);
+
+      const modalRoot = document.getElementById('modal-root') || document;
+      modalRoot.querySelectorAll('[data-eq-pct]').forEach(b => {
+        b.onclick = () => {
+          SoundFX.click();
+          openEqualizePlanetsModal(Number(b.dataset.eqPct));
+        };
+      });
+      const cancelB = document.getElementById('btn-eq-cancel');
+      if (cancelB) cancelB.onclick = () => { SoundFX.click(); openMyPlanetsModal(); };
+      const applyB = document.getElementById('btn-eq-apply');
+      if (applyB && sim.upgrades > 0) {
+        applyB.onclick = () => {
+          let totalSpent = 0;
+          let count = 0;
+          sim.ops.forEach(op => {
+            const p = state.planets.find(x => x.id === op.id);
+            if (!p || state.scrap < op.cost) return;
+            state.scrap -= op.cost;
+            p.level = (p.level || 1) + 1;
+            totalSpent += op.cost;
+            count += 1;
+            if (typeof addEmperorXp === 'function') addEmperorXp(10);
+          });
+          SoundFX.upgrade();
+          logEvent('info', `Выравнивание планет: выполнено ${count} улучш. на ${fmtNum(totalSpent)}.`);
+          showToast('Планеты выровнены!', `Выполнено улучшений: ${count} (потрачено ${fmtNum(totalSpent)}).`, 'green');
+          saveState();
+          updateHeader();
+          renderView();
+          openMyPlanetsModal();
+        };
+      }
+    }
+
+    function openMyPlanetsModal(tabOverride) {
+      if (tabOverride) __igMyPlanetsTab = tabOverride;
+      const myPlanets = [...state.planets].sort((a, b) => (b.fleet || 0) - (a.fleet || 0));
+      const bonusPlanets = (state.galaxyTargets || []).filter(t => t.isBonus && (t.isMine || t.owner === 'player'));
+
+      const rowsHtml = __igMyPlanetsTab === 'planets'
+        ? myPlanets.map(p => {
+            const cost = getUpgradeCost(p.level || 1);
+            const underAtk = isPlanetUnderAttack(p.id);
+            const canUp = !underAtk && state.scrap >= cost;
+            return `
+              <div class="rounded-xl bg-[#0b1738]/95 border border-amber-400/30 px-3 py-2.5 flex items-center justify-between gap-2 sm:gap-4 shadow-md">
+                <div class="w-12 text-center text-sm font-black text-white tabular-nums shrink-0">${p.level || 1}</div>
+                <div class="flex-1 min-w-0">
+                  <button type="button" data-mp-focus="${p.id}" data-no-i18n class="text-sm font-extrabold text-lime-300 hover:text-white underline decoration-dotted underline-offset-2 truncate max-w-full block text-left">${p.isCapital ? '👑 ' : ''}${p.name}</button>
+                  ${underAtk ? '<div class="text-[10px] text-rose-300 font-bold">Под атакой</div>' : ''}
+                </div>
+                <div class="w-20 text-right text-sm font-extrabold text-white tabular-nums shrink-0">${fmtNum(p.fleet)}</div>
+                <button type="button" data-mp-up="${p.id}" class="shrink-0 px-2.5 py-1 rounded-lg text-[10px] font-black border transition ${canUp ? 'bg-lime-500/20 border-lime-400/60 text-lime-200 hover:bg-lime-500/35' : 'bg-slate-800/70 border-slate-600/50 text-slate-500 cursor-not-allowed'}" ${canUp ? '' : 'disabled'} title="Улучшить за ${fmtNum(cost)}">+1 · ${fmtNum(cost)}</button>
+              </div>
+            `;
+          }).join('')
+        : (bonusPlanets.length === 0
+            ? `<div class="rounded-xl bg-[#070f28]/80 border border-amber-400/20 p-6 text-center text-sm text-slate-400">У вас пока нет захваченных бонусных мест.</div>`
+            : bonusPlanets.map(bp => `
+                <div class="rounded-xl bg-[#0b1738]/95 border border-sky-400/40 px-3 py-2.5 flex items-center justify-between gap-3">
+                  <div class="w-12 text-center text-sm font-black text-sky-300 tabular-nums shrink-0">${bp.level || 1}</div>
+                  <div class="flex-1 min-w-0">
+                    <button type="button" data-mp-focus="${bp.id}" data-no-i18n class="text-sm font-extrabold text-sky-200 hover:text-white underline decoration-dotted underline-offset-2 truncate max-w-full block text-left">★ ${bp.name}</button>
+                  </div>
+                  <div class="w-20 text-right text-sm font-extrabold text-white tabular-nums shrink-0">${fmtNum(bp.fleet || 0)}</div>
+                </div>
+              `).join('')
+          );
+
+      openModal(`
+        <div class="relative rounded-2xl border-2 border-[#d4a644] bg-gradient-to-b from-[#0f1f4a] to-[#08122e] shadow-[0_0_38px_rgba(212,166,68,0.28)] p-3 sm:p-4 text-white w-full max-w-2xl mx-auto">
+          <div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#d4a644]/75 bg-[#091536] px-3 py-2 mb-3">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <div class="w-9 h-9 rounded-full border-2 border-[#d4a644] bg-emerald-950/70 flex items-center justify-center text-base shrink-0">🪐</div>
+              <h3 class="text-base sm:text-lg font-extrabold text-amber-100 tracking-wide truncate">Мои планеты</h3>
+            </div>
+            <div class="flex items-center gap-2">
+              <button type="button" id="btn-mp-equalize" class="px-3 py-1.5 rounded-full border border-[#d4a644]/70 bg-[#122452] hover:bg-amber-500/25 text-xs font-extrabold text-amber-200 transition">Уравнять</button>
+              <div class="flex items-center rounded-full bg-[#060e26] border border-[#d4a644]/40 p-0.5">
+                <button type="button" data-mp-tab="planets" class="px-2.5 py-1 rounded-full text-[11px] font-bold transition ${__igMyPlanetsTab === 'planets' ? 'bg-[#1e3776] border border-[#e5c16a] text-amber-100' : 'text-slate-300 hover:text-white'}">Планеты</button>
+                <button type="button" data-mp-tab="bonus" class="px-2.5 py-1 rounded-full text-[11px] font-bold transition ${__igMyPlanetsTab === 'bonus' ? 'bg-[#1e3776] border border-[#e5c16a] text-amber-100' : 'text-slate-300 hover:text-white'}">Места усиления</button>
+              </div>
+              <button type="button" id="btn-mp-close" class="w-8 h-8 rounded-lg border-2 border-[#d4a644] bg-gradient-to-b from-rose-600 to-rose-800 hover:from-rose-500 text-white text-lg font-black flex items-center justify-center shrink-0 transition" title="Закрыть">×</button>
+            </div>
+          </div>
+
+          <div class="flex items-center justify-between px-3 pb-1.5 text-[11px] font-bold text-slate-300">
+            <div class="w-12 text-center">Уровень</div>
+            <div class="flex-1 pl-2">Планета</div>
+            <div class="w-20 text-right">Войска ▼</div>
+            ${__igMyPlanetsTab === 'planets' ? '<div class="w-[82px] text-right">Улучш.</div>' : ''}
+          </div>
+
+          <div class="max-h-[52vh] overflow-y-auto space-y-2 pr-0.5">
+            ${rowsHtml}
+          </div>
+        </div>
+      `);
+
+      const modalRoot = document.getElementById('modal-root') || document;
+      const closeB = document.getElementById('btn-mp-close');
+      if (closeB) closeB.onclick = () => closeModal();
+      const eqB = document.getElementById('btn-mp-equalize');
+      if (eqB) eqB.onclick = () => { SoundFX.click(); openEqualizePlanetsModal(__igEqPct); };
+      modalRoot.querySelectorAll('[data-mp-tab]').forEach(b => {
+        b.onclick = () => { SoundFX.click(); openMyPlanetsModal(b.dataset.mpTab); };
+      });
+      modalRoot.querySelectorAll('[data-mp-focus]').forEach(b => {
+        b.onclick = () => {
+          const pid = b.dataset.mpFocus;
+          closeModal();
+          if (pid && typeof focusPlanetInGalaxy === 'function') focusPlanetInGalaxy(pid);
+        };
+      });
+      modalRoot.querySelectorAll('[data-mp-up]').forEach(b => {
+        b.onclick = () => {
+          upgradePlanet(b.dataset.mpUp);
+          openMyPlanetsModal(__igMyPlanetsTab);
+        };
+      });
+    }
+
     let __igFleetModalTab = 'outgoing';
     function openFleetPopupModal(tabOverride) {
       if (tabOverride) __igFleetModalTab = tabOverride;
@@ -3108,13 +3427,36 @@
         showToast('Лимит нейтральных 50/24ч', `Сброс через ${fmtDuration((q.resetAt - Date.now()) / 1000)}.`, 'red');
         return;
       }
+      const isWeakTgt = isTargetWeakVsMe(target);
+      if (target.owner === 'bot' && target.ownerId) {
+        const activeAtk = getActiveAttacksOnOwner(target.ownerId);
+        const maxAtk = isWeakTgt ? 3 : 10;
+        if (activeAtk >= maxAtk) {
+          showToast(
+            isWeakTgt ? 'Лимит атак на слабого (3)' : 'Лимит атак на игрока (10)',
+            isWeakTgt
+              ? 'На игрока в 3+ раза слабее вас можно отправить максимум 3 атаки одновременно.'
+              : 'На одного игрока можно отправить максимум 10 атак одновременно.',
+            'gold'
+          );
+          return;
+        }
+      }
       shipCount = Math.floor(Number(shipCount) || 0);
-      if (shipCount <= 0 || shipCount > Math.floor(origin.fleet)) {
-        showToast('Неверное количество кораблей', 'Выберите доступное число кораблей на планете.', 'red');
+      const weakInfo = isWeakTgt ? getWeakTargetFleetCap(target, Math.floor(origin.fleet)) : null;
+      const maxAllowedShips = isWeakTgt ? weakInfo.cap : Math.floor(origin.fleet);
+      if (shipCount <= 0 || shipCount > maxAllowedShips) {
+        showToast(
+          isWeakTgt ? 'Лимит флота от защиты цели' : 'Неверное количество кораблей',
+          isWeakTgt
+            ? `Против слабого игрока (×3+ слабее) лимит считается от суммы % защиты цели (${weakInfo.totalDefPct}%): не больше ${fmtNum(maxAllowedShips)} кор.`
+            : 'Выберите доступное число кораблей на планете.',
+          'red'
+        );
         return;
       }
       origin.fleet -= shipCount;
-      const dur = calcFlightDuration(origin, target);
+      const dur = calcFlightDuration(origin, target) * (isWeakTgt ? 10 : 1);
       const now = Date.now();
       state.flights.push({
         uid: uid('fl'),
@@ -3242,6 +3584,10 @@
       }
       if (target.isCapital) {
         showToast('Главная планета защищена', 'Сканировать главные планеты нельзя так же, как и атаковать.', 'gold');
+        return;
+      }
+      if (target.ownerId && getActiveScoutsOnOwner(target.ownerId) >= 10) {
+        showToast('Лимит разведок (10)', 'На одного игрока нельзя отправлять больше 10 разведок одновременно.', 'gold');
         return;
       }
       const dur = Math.max(2, Math.round(calcFlightDuration(origin, target, 1) * 0.55));
@@ -3387,16 +3733,26 @@
         showToast('Главная планета защищена', `На столицу «${target.name}» нападать нельзя.`, 'gold');
         return;
       }
+      const isWeakTgt = isTargetWeakVsMe(target);
       if (target.owner === 'bot' && target.ownerId) {
-        const bot = state.bots.find(b => b.id === target.ownerId);
-        if (bot && isProtectedByRatingRule(getPlayerRating(), getBotRating(bot))) {
-          showToast('Защита новичка (×3)', `Игрок «${bot.name}» в 3+ раза слабее вас по мощи — нападать нельзя.`, 'cyan');
+        const activeAtk = getActiveAttacksOnOwner(target.ownerId);
+        const maxAtk = isWeakTgt ? 3 : 10;
+        if (activeAtk >= maxAtk) {
+          showToast(
+            isWeakTgt ? 'Лимит атак на слабого (3)' : 'Лимит атак на игрока (10)',
+            isWeakTgt
+              ? 'На игрока в 3+ раза слабее вас можно отправить максимум 3 атаки одновременно.'
+              : 'На одного игрока можно отправить максимум 10 атак одновременно.',
+            'gold'
+          );
           return;
         }
       }
       const origin = getActivePlanet();
-      const avail = Math.floor(origin.fleet);
-      const dur = calcFlightDuration(origin, target);
+      const rawAvail = Math.floor(origin.fleet);
+      const weakInfo = isWeakTgt ? getWeakTargetFleetCap(target, rawAvail) : null;
+      const avail = isWeakTgt ? weakInfo.cap : rawAvail;
+      const dur = calcFlightDuration(origin, target) * (isWeakTgt ? 10 : 1);
       const bonuses = getBonuses();
       const enemyStats = getTargetOwnerCombatStats(target);
       const scouted = isTargetScouted(target);
@@ -3416,6 +3772,11 @@
           <button type="button" data-close-modal class="p-1.5 rounded-lg bg-slate-800/80 text-slate-300 hover:text-white"><i data-lucide="x" class="w-4 h-4"></i></button>
         </div>
 
+        ${isWeakTgt ? `
+          <div class="mb-3 rounded-xl bg-amber-950/60 border border-amber-400/50 px-3 py-2 text-[11px] text-amber-200 leading-snug">
+            ⚖️ <strong>Слабый соперник (×3+ слабее):</strong> максимум <strong>3 атаки</strong> (${getActiveAttacksOnOwner(target.ownerId)}/3), лимит флота от суммы % защиты планеты цели (<strong>${weakInfo.totalDefPct}%</strong> → до <strong>${fmtNum(avail)} кор.</strong>), перелёт <strong>×10 медленнее</strong>. Сильно укреплённую планету захватить не удастся.
+          </div>
+        ` : ''}
         <div class="grid grid-cols-3 gap-2 mb-4 text-center">
           <div class="rounded-xl bg-slate-900/70 border border-slate-700/60 p-2.5">
             <div class="text-[10px] text-slate-400">Уровень</div>
@@ -3520,12 +3881,13 @@
           if (enLossEl) enLossEl.textContent = `~${fmtNum(estEnLoss)} (${Math.round(enRatio * 100)}%)`;
         }
         const p = state.planets.find(pl => pl.id === originSel.value);
-        if (p) etaEl.textContent = fmtDuration(calcFlightDuration(p, target, Math.max(1, ships)));
+        if (p) etaEl.textContent = fmtDuration(calcFlightDuration(p, target, Math.max(1, ships)) * (isWeakTgt ? 10 : 1));
       };
 
       const syncOrigin = () => {
         const p = state.planets.find(pl => pl.id === originSel.value);
-        const av = Math.floor(p ? p.fleet : 0);
+        const rawAv = Math.floor(p ? p.fleet : 0);
+        const av = isWeakTgt ? getWeakTargetFleetCap(target, rawAv).cap : rawAv;
         availEl.textContent = `Доступно: ${fmtNum(av)}`;
         countInp.max = Math.max(1, av);
         if (Number(countInp.value) > av) countInp.value = av;
@@ -3537,7 +3899,8 @@
       document.querySelectorAll('[data-atk-pct]').forEach(btn => {
         btn.addEventListener('click', () => {
           const p = state.planets.find(pl => pl.id === originSel.value);
-          const av = Math.floor(p ? p.fleet : 0);
+          const rawAv = Math.floor(p ? p.fleet : 0);
+        const av = isWeakTgt ? getWeakTargetFleetCap(target, rawAv).cap : rawAv;
           countInp.value = Math.max(0, Math.floor(av * (Number(btn.dataset.atkPct) / 100)));
           updateCalc();
         });
@@ -4399,29 +4762,37 @@
         border: 'border-slate-400/45', lbl: 'bg-slate-900/90 text-slate-200 border-slate-400/50',
         sphere: 'radial-gradient(circle at 32% 30%, #cbd5e1 0%, #64748b 52%, #1e293b 100%)'
       },
+      ally: {
+        id: 'ally', label: 'Союзная планета', short: 'Союзники',
+        base: '#2563eb', dark: '#1e3a8a', light: '#93c5fd', cloud: 'rgba(191,219,254,0.22)',
+        hex: 0x2563eb, emissive: 0x0c2461, glow: 0x60a5fa, ring: 0x93c5fd,
+        dot: 'bg-blue-500', text: 'text-blue-300', badge: 'bg-blue-500/25 text-blue-200 border border-blue-400/50',
+        border: 'border-blue-400/60', lbl: 'bg-blue-950/90 text-blue-200 border-blue-400/70',
+        sphere: 'radial-gradient(circle at 32% 30%, #93c5fd 0%, #2563eb 52%, #1e3a8a 100%)'
+      },
       weak: {
-        id: 'weak', label: 'Слабый противник', short: 'Слабые',
-        base: '#ec4899', dark: '#831843', light: '#fbcfe8', cloud: 'rgba(252,231,243,0.22)',
-        hex: 0xf472b6, emissive: 0x500724, glow: 0xf472b6, ring: 0xf9a8d4,
-        dot: 'bg-pink-400', text: 'text-pink-300', badge: 'bg-pink-500/25 text-pink-200',
-        border: 'border-pink-400/45', lbl: 'bg-pink-950/90 text-pink-200 border-pink-400/55',
-        sphere: 'radial-gradient(circle at 32% 30%, #fbcfe8 0%, #ec4899 52%, #500724 100%)'
+        id: 'weak', label: 'Враг (слабый)', short: 'Слабые',
+        base: '#9f1239', dark: '#4c0519', light: '#e11d48', cloud: 'rgba(251,113,133,0.16)',
+        hex: 0x9f1239, emissive: 0x3b0716, glow: 0xbe123c, ring: 0xf43f5e,
+        dot: 'bg-rose-800', text: 'text-rose-300', badge: 'bg-rose-950/80 text-rose-200 border border-rose-700/60',
+        border: 'border-rose-700/60', lbl: 'bg-[#360715]/95 text-rose-200 border-rose-700/70',
+        sphere: 'radial-gradient(circle at 32% 30%, #e11d48 0%, #9f1239 50%, #4c0519 100%)'
       },
       equal: {
-        id: 'equal', label: 'Ваш уровень мощи', short: 'Ваш уровень',
-        base: '#dc2626', dark: '#7f1d1d', light: '#fca5a5', cloud: 'rgba(254,202,202,0.20)',
-        hex: 0xef4444, emissive: 0x450a0a, glow: 0xef4444, ring: 0xf87171,
-        dot: 'bg-red-500', text: 'text-red-300', badge: 'bg-red-500/25 text-red-200',
-        border: 'border-red-500/50', lbl: 'bg-red-950/90 text-red-200 border-red-400/60',
-        sphere: 'radial-gradient(circle at 32% 30%, #fca5a5 0%, #dc2626 52%, #450a0a 100%)'
+        id: 'equal', label: 'Враг (ваш уровень)', short: 'Ваш уровень',
+        base: '#881337', dark: '#3b0716', light: '#be123c', cloud: 'rgba(244,63,94,0.15)',
+        hex: 0x881337, emissive: 0x2e0512, glow: 0x9f1239, ring: 0xe11d48,
+        dot: 'bg-rose-900', text: 'text-rose-300', badge: 'bg-rose-950/85 text-rose-200 border border-rose-700/70',
+        border: 'border-rose-700/70', lbl: 'bg-[#2e0512]/95 text-rose-200 border-rose-700/75',
+        sphere: 'radial-gradient(circle at 32% 30%, #be123c 0%, #881337 50%, #3b0716 100%)'
       },
       strong: {
-        id: 'strong', label: 'Опасный (выше в 2×+)', short: 'Выше ×2+',
-        base: '#7f1d32', dark: '#3b0716', light: '#be123c', cloud: 'rgba(244,63,94,0.18)',
-        hex: 0x881337, emissive: 0x2e0512, glow: 0xbe123c, ring: 0x9f1239,
-        dot: 'bg-rose-900 ring-1 ring-rose-500/60', text: 'text-rose-300', badge: 'bg-rose-950/85 text-rose-200 border border-rose-700/60',
-        border: 'border-rose-700/70', lbl: 'bg-[#2a0612]/95 text-rose-200 border-rose-700/75',
-        sphere: 'radial-gradient(circle at 32% 30%, #be123c 0%, #6d102b 48%, #26040e 100%)'
+        id: 'strong', label: 'Враг (опасный ×2+)', short: 'Выше ×2+',
+        base: '#6d102b', dark: '#26040e', light: '#9f1239', cloud: 'rgba(244,63,94,0.14)',
+        hex: 0x6d102b, emissive: 0x22030c, glow: 0x881337, ring: 0xbe123c,
+        dot: 'bg-rose-950 ring-1 ring-rose-600/70', text: 'text-rose-300', badge: 'bg-rose-950/90 text-rose-200 border border-rose-600/70',
+        border: 'border-rose-600/75', lbl: 'bg-[#24030c]/95 text-rose-200 border-rose-600/80',
+        sphere: 'radial-gradient(circle at 32% 30%, #9f1239 0%, #6d102b 48%, #26040e 100%)'
       }
     };
 
@@ -4429,6 +4800,7 @@
       if (node.isBlackHole) return 'blackhole';
       if (node.isBonus) return 'bonus';
       if (node.isMine) return 'mine';
+      if (node.isAlly || node.owner === 'ally' || (node.clanId && state.clanId && node.clanId === state.clanId)) return 'ally';
       if (node.owner === 'pirate') return 'pirate';
       if (node.owner === 'neutral') return 'neutral';
       const pRating = Math.max(0.5, getPlayerRating());
@@ -4612,7 +4984,7 @@
                     <div class="ig-avatar-ring w-10 h-10 sm:w-11 sm:h-11 rounded-full flex items-center justify-center text-amber-200">
                       <i data-lucide="crown" class="w-5 h-5 text-amber-300"></i>
                     </div>
-                    <span onclick="event.stopPropagation(); openLevelRewardsModal();" title="Награды за уровни" class="absolute -bottom-1 left-1/2 -translate-x-1/2 px-1.5 py-0 rounded-md bg-amber-500 hover:bg-amber-400 text-space-950 text-[9px] font-extrabold leading-tight border border-amber-200 cursor-pointer transition">${state.emperorLevel || 1}</span>
+                    <span data-no-i18n onclick="event.stopPropagation(); openLevelRewardsModal();" title="Награды за уровни" class="absolute -bottom-1 left-1/2 -translate-x-1/2 px-1.5 py-0 rounded-md bg-amber-500 hover:bg-amber-400 text-space-950 text-[9px] font-extrabold leading-tight border border-amber-200 cursor-pointer transition whitespace-nowrap">${({ru:'Ур.',en:'Lv.',uk:'Рів.',es:'Niv.','zh-CN':'级',hi:'स्त.',ar:'م.',pt:'Nív.',fr:'Niv.',de:'St.',ja:'Lv.',ko:'Lv.',it:'Lv.',tr:'Sv.',pl:'Poz.',nl:'Niv.',id:'Lv.',vi:'C.',th:'น.',fa:'سط.'}[getGameLang()] || 'Ур.')} ${state.emperorLevel || 1}</span>
                   </div>
                   <div class="min-w-0">
                     <div class="text-xs sm:text-sm font-extrabold text-amber-100 leading-tight truncate max-w-[110px] sm:max-w-[155px]">${state.playerName || 'Император'}</div>
@@ -4666,9 +5038,7 @@
                 <button type="button" id="btn-g3d-reset" class="ig-gold-btn px-2.5 py-1.5 rounded-full text-[10px] font-bold flex items-center gap-1" title="К моей столице">
                   <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i><span class="hidden sm:inline">Центр</span>
                 </button>
-                <button type="button" id="btn-g3d-list-toggle" class="ig-gold-btn px-2.5 py-1.5 rounded-full text-[10px] font-bold flex items-center gap-1" title="Список целей">
-                  <i data-lucide="list" class="w-3.5 h-3.5"></i><span>Список</span>
-                </button>
+
               </div>
             </div>
 
@@ -4839,6 +5209,13 @@
 
             <!-- Bottom-Right Vertical Golden Game Dock + Clan/Rating Buttons -->
             <div class="absolute bottom-3 right-3 z-20 flex items-end gap-2 pointer-events-auto">
+              <button type="button" id="btn-g3d-mail-dock" class="relative ig-gold-btn w-11 h-11 rounded-full flex items-center justify-center shadow-2xl" title="Почта и отчёты">
+                <i data-lucide="mail" class="w-5 h-5 text-amber-200"></i>
+                <span id="hud-mail-badge" class="hidden absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white border border-rose-200 text-[10px] font-black leading-none flex items-center justify-center shadow-md tabular-nums">0</span>
+              </button>
+              <button type="button" id="btn-g3d-planets-dock" class="ig-gold-btn w-11 h-11 rounded-full flex items-center justify-center shadow-2xl" title="Мои планеты">
+                <i data-lucide="globe-2" class="w-5 h-5 text-lime-300"></i>
+              </button>
               <button type="button" data-hud-tab="leaderboard" class="ig-gold-btn w-11 h-11 rounded-full flex items-center justify-center shadow-2xl" title="Рейтинг империй">
                 <i data-lucide="trophy" class="w-5 h-5 text-amber-300"></i>
               </button>
@@ -5066,18 +5443,18 @@
           });
         });
 
-        // Giant space meteorites / asteroids (much larger, 3-5 per galaxy, clear of planets)
-        const bigCount = 3 + Math.floor(rnd() * 3);
+        // Giant space meteorites / asteroids (8-12 per galaxy, clear of planets & black holes)
+        const bigCount = 8 + Math.floor(rnd() * 5);
         const gPlanets = allPlanetsRef.filter(p => (p.galaxyId || 1) === g);
         for (let b = 0; b < bigCount; b++) {
-          for (let attempt = 0; attempt < 35; attempt++) {
+          for (let attempt = 0; attempt < 45; attempt++) {
             const ang = rnd() * Math.PI * 2;
-            const dist = 34 + rnd() * 94;
+            const dist = 28 + rnd() * 102;
             const ax = off.x + Math.cos(ang) * dist;
             const az = off.z + Math.sin(ang) * dist * 0.85;
-            const rad = 9.0 + rnd() * 8.5; // Massive meteorites
-            const hit = gPlanets.some(p => Math.hypot(p._wp.x - ax, p._wp.z - az) < rad + 8);
-            const hitAst = allGiantAsteroids.some(a => Math.hypot(a.x - ax, a.z - az) < rad + a.r + 10);
+            const rad = 6.5 + rnd() * 8.5;
+            const hit = gPlanets.some(p => Math.hypot(p._wp.x - ax, p._wp.z - az) < rad + (p.isBlackHole ? 20 : 8));
+            const hitAst = allGiantAsteroids.some(a => Math.hypot(a.x - ax, a.z - az) < rad + a.r + 9);
             if (!hit && !hitAst) {
               allGiantAsteroids.push({ x: ax, y: off.y + (rnd() - 0.5) * 4, z: az, r: rad, rx: rnd() * 3, ry: rnd() * 3 });
               break;
@@ -5180,7 +5557,8 @@
         bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
         return { map, bumpMap };
       };
-      const sharedRockTex = (beltMatrices.length > 0 || allGiantAsteroids.length > 0) ? getSharedRockTextures() : null;
+      if (!window.__igTexCache) window.__igTexCache = {};
+      const sharedRockTex = (beltMatrices.length > 0 || allGiantAsteroids.length > 0) ? (window.__igTexCache.rockTex || (window.__igTexCache.rockTex = getSharedRockTextures())) : null;
 
       // Instanced textured rocky debris belt (single draw call + natural per-rock color variation)
       if (beltMatrices.length > 0) {
@@ -5359,7 +5737,8 @@
         { stroke: '#60a5fa', glow: '#1d4ed8', hex: 0x60a5fa, wire: 0xdbeafe },
         { stroke: '#818cf8', glow: '#7c3aed', hex: 0x818cf8, wire: 0xc4b5fd }
       ];
-      const tunnelGridTexs = tunnelPalettes.map(p => mkTunnelGridTex(p.stroke, p.glow));
+      if (!window.__igTexCache) window.__igTexCache = {};
+      const tunnelGridTexs = window.__igTexCache.tunnelGridTexs || (window.__igTexCache.tunnelGridTexs = tunnelPalettes.map(p => mkTunnelGridTex(p.stroke, p.glow)));
       const railMat = new THREE.LineBasicMaterial({
         color: 0x93c5fd,
         transparent: true,
@@ -5518,7 +5897,7 @@
         buckets[tier].push(n);
       });
 
-      const sharedSphereGeo = new THREE.SphereGeometry(1, 16, 16);
+      const sharedSphereGeo = new THREE.SphereGeometry(1, 32, 24);
       const dummy = new THREE.Object3D();
       const pickMeshes = [];
 
@@ -5530,7 +5909,7 @@
         const mat = new THREE.MeshStandardMaterial({
           map: tex.map,
           bumpMap: tex.bumpMap,
-          bumpScale: tierId === 'neutral' ? 0.08 : 0.05,
+          bumpScale: tierId === 'neutral' ? 0.24 : 0.18,
           emissive: st.emissive,
           emissiveIntensity: tierId === 'strong' ? 0.45 : (tierId === 'mine' ? 0.48 : 0.28),
           roughness: tierId === 'mine' ? 0.55 : (tierId === 'neutral' ? 0.88 : 0.72),
@@ -5545,9 +5924,9 @@
         list.forEach((n, idx) => {
           const wp = getWorldPos(n);
           const isTerra = n.id === 'terra-1';
-          const baseRad = isTerra ? 3.8 : (n.isMine ? (n.isCapital ? 3.1 : 1.0 + n.level * 0.14) : (1.15 + n.level * 0.22));
+          const baseRad = isTerra ? 3.8 : (n.isMine ? (n.isCapital ? 3.1 : (2.55 + Math.min(8, n.level) * 0.08)) : (1.15 + n.level * 0.22));
           const radius = n.isBlackHole
-            ? baseRad * 2.0 * 3.0 // 3x larger dramatic black hole event horizon
+            ? Math.min(9.5, 6.2 + Math.min(12, n.level) * 0.26) // Sleek normalized black hole size matching planets
             : (n.isBonus ? baseRad * 2.0 : baseRad);
           dummy.position.set(wp.x, wp.y, wp.z);
           dummy.rotation.set(0, idx * 0.7, 0);
@@ -5627,14 +6006,14 @@
 
           return new THREE.CanvasTexture(c);
         };
-        const bhDiskTex = mkBhDiskTex();
+        if (!window.__igTexCache) window.__igTexCache = {};
+        const bhDiskTex = window.__igTexCache.bhDiskTex || (window.__igTexCache.bhDiskTex = mkBhDiskTex());
         const bhShardGeo = new THREE.DodecahedronGeometry(1, 0);
         const bhShardMat = new THREE.MeshStandardMaterial({ color: 0x3b2a26, roughness: 0.92, metalness: 0.18, emissive: 0x451208, emissiveIntensity: 0.35 });
 
         bhNodes.forEach((n, bi) => {
           const wp = getWorldPos(n);
-          const baseRad = 1.15 + n.level * 0.22;
-          const r = baseRad * 2.0 * 3.0; // matches 3x core sphere
+          const r = Math.min(9.5, 6.2 + Math.min(12, n.level) * 0.26); // matches normalized core sphere
           const bhGroup = new THREE.Group();
           bhGroup.position.set(wp.x, wp.y, wp.z);
           bhGroup.rotation.set(0.32, bi * 0.9, -0.22); // dramatic tilt
@@ -5717,7 +6096,7 @@
           if (!n.isMine) return;
           const wp = getWorldPos(n);
           const isTerra = n.id === 'terra-1';
-          const baseRad = isTerra ? 3.8 : (n.isCapital ? 3.1 : 1.0 + n.level * 0.14);
+          const baseRad = isTerra ? 3.8 : (n.isCapital ? 3.1 : (2.55 + Math.min(8, n.level) * 0.08));
           const r = (n.isBonus || n.isBlackHole) ? baseRad * 2.0 : baseRad;
           const bub = new THREE.Mesh(shGeo, shMat);
           bub.position.set(wp.x, wp.y, wp.z);
@@ -5832,16 +6211,109 @@
 
       // Static targeting line removed: flight arcs only exist while a ship is actively flying!
 
-      // Helpers: 4 distinct 3D starship silhouettes oriented along +Z (nose forward for lookAt!)
-      const shipFlameGeo = new THREE.ConeGeometry(0.28, 1.45, 7);
-      shipFlameGeo.rotateX(-Math.PI / 2); // tail flame toward -Z
+      // High-detail procedural hull panel-line & armor textures for the 4 starship classes
+      const mkShipHullTex = (baseHex, panelHex, seamHex, accentHex) => {
+        const S = 256;
+        const c = document.createElement('canvas'); c.width = S; c.height = S;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = baseHex;
+        ctx.fillRect(0, 0, S, S);
+        // Subtle metallic gradient
+        const g = ctx.createLinearGradient(0, 0, S, S);
+        g.addColorStop(0, 'rgba(255,255,255,0.12)');
+        g.addColorStop(0.5, 'rgba(0,0,0,0)');
+        g.addColorStop(1, 'rgba(0,0,0,0.22)');
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, S, S);
+        // Armor plates
+        ctx.fillStyle = panelHex;
+        ctx.fillRect(14, 18, 96, 62);
+        ctx.fillRect(138, 18, 102, 54);
+        ctx.fillRect(28, 102, 118, 72);
+        ctx.fillRect(160, 96, 78, 86);
+        ctx.fillRect(18, 194, 220, 44);
+        // Crisp panel seams
+        ctx.strokeStyle = seamHex;
+        ctx.lineWidth = 3;
+        for (let y = 32; y < S; y += 44) {
+          ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(S, y); ctx.stroke();
+        }
+        for (let x = 32; x < S; x += 48) {
+          ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, S); ctx.stroke();
+        }
+        // Accent racing / squad stripes
+        ctx.fillStyle = accentHex;
+        ctx.fillRect(0, 84, S, 10);
+        ctx.fillRect(122, 0, 12, S);
+        // Rivet highlights
+        ctx.fillStyle = 'rgba(255,255,255,0.28)';
+        for (let x = 10; x < S; x += 24) {
+          for (let y = 10; y < S; y += 24) {
+            ctx.fillRect(x, y, 2, 2);
+          }
+        }
+        const tex = new THREE.CanvasTexture(c);
+        tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+        return tex;
+      };
+      if (!window.__igTexCache) window.__igTexCache = {};
+      if (!window.__igTexCache.shipTexs) {
+        window.__igTexCache.shipTexs = {
+          atk:   mkShipHullTex('#991b1b', '#b91c1c', '#1e293b', '#334155'),
+          scout: mkShipHullTex('#e2e8f0', '#f8fafc', '#94a3b8', '#f59e0b'),
+          ally:  mkShipHullTex('#7e22ce', '#9333ea', '#3b0764', '#d8b4fe'),
+          mine:  mkShipHullTex('#1e293b', '#0f172a', '#020617', '#4ade80')
+        };
+      }
+      const { atk: shipTexAtk, scout: shipTexScout, ally: shipTexAlly, mine: shipTexMine } = window.__igTexCache.shipTexs;
 
-      // Shared helper for flat extruded wing/hull shapes lying in XZ plane, nose pointing +Z
-      const makeShipExtrude = (shape, depth, color, emissive = 0x000000, metal = 0.65, rough = 0.28) => {
-        const geo = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: true, bevelThickness: 0.04, bevelSize: 0.04, bevelSegments: 1 });
-        geo.rotateX(Math.PI / 2); // shape XY -> XZ, +Y maps to +Z? Wait: after +PI/2 around X, +Y -> +Z, Z -> -Y
+      const makeShipExtrudeTex = (shape, depth, tex, tint, emissive = 0x000000, metal = 0.72, rough = 0.24) => {
+        const geo = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: true, bevelThickness: 0.055, bevelSize: 0.045, bevelSegments: 2 });
+        geo.rotateX(Math.PI / 2);
         geo.translate(0, depth * 0.5, 0);
-        return new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color, emissive, emissiveIntensity: emissive ? 0.38 : 0.12, metalness: metal, roughness: rough }));
+        const mat = new THREE.MeshStandardMaterial({
+          map: tex,
+          color: tint,
+          emissive,
+          emissiveIntensity: emissive ? 0.26 : 0.08,
+          metalness: metal,
+          roughness: rough
+        });
+        return new THREE.Mesh(geo, mat);
+      };
+
+      const makePlasmaPlume = (outerCol, len = 1.65, rad = 0.24) => {
+        const pg = new THREE.Group();
+        const outer = new THREE.Mesh(
+          new THREE.ConeGeometry(rad, len, 10).rotateX(-Math.PI / 2),
+          new THREE.MeshBasicMaterial({ color: outerCol, transparent: true, opacity: 0.58, depthWrite: false, blending: THREE.AdditiveBlending })
+        );
+        outer.position.z = -len * 0.5;
+        pg.add(outer);
+        const inner = new THREE.Mesh(
+          new THREE.ConeGeometry(rad * 0.52, len * 0.72, 8).rotateX(-Math.PI / 2),
+          new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.92, depthWrite: false, blending: THREE.AdditiveBlending })
+        );
+        inner.position.z = -len * 0.36;
+        pg.add(inner);
+        return pg;
+      };
+
+      const makeThrusterNozzle = (x, y, z, rad, glowCol) => {
+        const ng = new THREE.Group();
+        const ring = new THREE.Mesh(
+          new THREE.CylinderGeometry(rad, rad * 1.18, 0.28, 12).rotateX(Math.PI / 2),
+          new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.85, roughness: 0.2 })
+        );
+        ring.position.set(x, y, z);
+        ng.add(ring);
+        const core = new THREE.Mesh(
+          new THREE.CircleGeometry(rad * 0.82, 12).rotateY(Math.PI),
+          new THREE.MeshBasicMaterial({ color: glowCol, side: THREE.DoubleSide })
+        );
+        core.position.set(x, y, z - 0.15);
+        ng.add(core);
+        return ng;
       };
 
       function createSpaceshipMesh(flType) {
@@ -5852,201 +6324,176 @@
         const isMine = flType === 'transfer' || flType === 'return';
 
         if (isScout) {
-          // Variant 1: White-and-gold needle interceptor with swept wings & twin cyan thrusters
+          // Variant 1: Sleek white-and-gold needle interceptor with panel lines, gold nose & cyan twin jets
           const bodyShape = new THREE.Shape();
-          bodyShape.moveTo(0, 1.9);
-          bodyShape.lineTo(0.42, 0.2);
-          bodyShape.lineTo(0.55, -1.2);
-          bodyShape.lineTo(-0.55, -1.2);
-          bodyShape.lineTo(-0.42, 0.2);
-          bodyShape.closePath();
-          group.add(makeShipExtrude(bodyShape, 0.38, 0xf1f5f9, 0x334155, 0.6, 0.25));
+          bodyShape.moveTo(0, 2.05); bodyShape.lineTo(0.46, 0.25); bodyShape.lineTo(0.58, -1.25);
+          bodyShape.lineTo(-0.58, -1.25); bodyShape.lineTo(-0.46, 0.25); bodyShape.closePath();
+          group.add(makeShipExtrudeTex(bodyShape, 0.36, shipTexScout, 0xffffff, 0x1e293b, 0.65, 0.22));
 
           const wingShape = new THREE.Shape();
-          wingShape.moveTo(0, 0.25);
-          wingShape.lineTo(1.85, -0.75);
-          wingShape.lineTo(1.6, -1.15);
-          wingShape.lineTo(0.45, -0.65);
-          wingShape.lineTo(-0.45, -0.65);
-          wingShape.lineTo(-1.6, -1.15);
-          wingShape.lineTo(-1.85, -0.75);
-          wingShape.closePath();
-          group.add(makeShipExtrude(wingShape, 0.12, 0xfbbf24, 0x78350f, 0.72, 0.26));
+          wingShape.moveTo(0, 0.3); wingShape.lineTo(1.95, -0.78); wingShape.lineTo(1.68, -1.18);
+          wingShape.lineTo(0.48, -0.62); wingShape.lineTo(-0.48, -0.62); wingShape.lineTo(-1.68, -1.18);
+          wingShape.lineTo(-1.95, -0.78); wingShape.closePath();
+          group.add(makeShipExtrudeTex(wingShape, 0.14, shipTexScout, 0xfbbf24, 0x78350f, 0.78, 0.24));
 
-          // Gold needle nose cone
           const nose = new THREE.Mesh(
-            new THREE.ConeGeometry(0.24, 0.85, 6).rotateX(Math.PI / 2),
-            new THREE.MeshStandardMaterial({ color: 0xfbbf24, metalness: 0.8, roughness: 0.2 })
+            new THREE.ConeGeometry(0.24, 0.92, 10).rotateX(Math.PI / 2),
+            new THREE.MeshStandardMaterial({ color: 0xfbbf24, metalness: 0.88, roughness: 0.18 })
           );
-          nose.position.set(0, 0.05, 1.95);
+          nose.position.set(0, 0.04, 2.15);
           group.add(nose);
 
-          // Canopy
           const canopy = new THREE.Mesh(
-            new THREE.SphereGeometry(0.26, 8, 6),
-            new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.6, metalness: 0.9, roughness: 0.1 })
+            new THREE.SphereGeometry(0.26, 14, 10),
+            new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.65, metalness: 0.92, roughness: 0.08 })
           );
-          canopy.scale.set(0.85, 0.55, 1.9);
-          canopy.position.set(0, 0.24, 0.35);
+          canopy.scale.set(0.88, 0.52, 2.05);
+          canopy.position.set(0, 0.24, 0.38);
           group.add(canopy);
 
-          // Twin tail fins
-          const finMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, metalness: 0.6, roughness: 0.25 });
-          [-0.45, 0.45].forEach(x => {
-            const fin = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.48, 0.65), finMat);
+          [-0.44, 0.44].forEach(x => {
+            const fin = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.52, 0.68), new THREE.MeshStandardMaterial({ color: 0xf8fafc, metalness: 0.65, roughness: 0.25 }));
             fin.position.set(x, 0.32, -0.95);
             group.add(fin);
           });
-
-          // Twin cyan ion flames
-          const fMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.95 });
           [-0.3, 0.3].forEach(x => {
-            const f = new THREE.Mesh(shipFlameGeo, fMat);
-            f.position.set(x, 0.02, -1.85);
-            flameGroup.add(f);
+            group.add(makeThrusterNozzle(x, 0.02, -1.26, 0.22, 0x38bdf8));
+            const p = makePlasmaPlume(0x38bdf8, 1.65, 0.22);
+            p.position.set(x, 0.02, -1.36);
+            flameGroup.add(p);
           });
         } else if (isAlly) {
           // Variant 4 (PURPLE): Crescent-wing starfighter with glowing energy ring thruster
           const core = new THREE.Mesh(
-            new THREE.SphereGeometry(0.56, 10, 8),
-            new THREE.MeshStandardMaterial({ color: 0x9333ea, emissive: 0x581c87, emissiveIntensity: 0.45, metalness: 0.65, roughness: 0.22 })
+            new THREE.SphereGeometry(0.56, 16, 12),
+            new THREE.MeshStandardMaterial({ map: shipTexAlly, color: 0xc084fc, emissive: 0x581c87, emissiveIntensity: 0.38, metalness: 0.72, roughness: 0.2 })
           );
-          core.scale.set(0.95, 0.55, 2.0);
+          core.scale.set(0.96, 0.52, 2.05);
           group.add(core);
 
-          // Swept crescent wings curving forward
           const cresShape = new THREE.Shape();
-          cresShape.moveTo(0, -0.95);
-          cresShape.quadraticCurveTo(1.75, -0.85, 1.85, 0.55);
-          cresShape.quadraticCurveTo(1.45, 1.45, 0.95, 1.55);
-          cresShape.quadraticCurveTo(1.25, 0.65, 1.05, -0.15);
-          cresShape.quadraticCurveTo(0.65, -0.35, 0, -0.2);
-          cresShape.quadraticCurveTo(-0.65, -0.35, -1.05, -0.15);
-          cresShape.quadraticCurveTo(-1.25, 0.65, -0.95, 1.55);
-          cresShape.quadraticCurveTo(-1.45, 1.45, -1.85, 0.55);
-          cresShape.quadraticCurveTo(-1.75, -0.85, 0, -0.95);
-          group.add(makeShipExtrude(cresShape, 0.16, 0xa855f7, 0x6b21a8, 0.72, 0.22));
+          cresShape.moveTo(0, -0.98);
+          cresShape.quadraticCurveTo(1.85, -0.88, 1.92, 0.58);
+          cresShape.quadraticCurveTo(1.5, 1.5, 0.98, 1.62);
+          cresShape.quadraticCurveTo(1.28, 0.65, 1.06, -0.15);
+          cresShape.quadraticCurveTo(0.65, -0.35, 0, -0.18);
+          cresShape.quadraticCurveTo(-0.65, -0.35, -1.06, -0.15);
+          cresShape.quadraticCurveTo(-1.28, 0.65, -0.98, 1.62);
+          cresShape.quadraticCurveTo(-1.5, 1.5, -1.92, 0.58);
+          cresShape.quadraticCurveTo(-1.85, -0.88, 0, -0.98);
+          group.add(makeShipExtrudeTex(cresShape, 0.16, shipTexAlly, 0xffffff, 0x6b21a8, 0.78, 0.2));
 
           const canopy = new THREE.Mesh(
-            new THREE.SphereGeometry(0.28, 8, 6),
-            new THREE.MeshStandardMaterial({ color: 0xe9d5ff, emissive: 0x9333ea, emissiveIntensity: 0.7, metalness: 0.9, roughness: 0.1 })
+            new THREE.SphereGeometry(0.28, 14, 10),
+            new THREE.MeshStandardMaterial({ color: 0xe9d5ff, emissive: 0x9333ea, emissiveIntensity: 0.75, metalness: 0.94, roughness: 0.08 })
           );
-          canopy.scale.set(0.85, 0.6, 1.6);
-          canopy.position.set(0, 0.28, 0.2);
+          canopy.scale.set(0.84, 0.58, 1.72);
+          canopy.position.set(0, 0.28, 0.22);
           group.add(canopy);
 
-          // Iconic glowing purple energy ring thruster
           const ring = new THREE.Mesh(
-            new THREE.TorusGeometry(0.46, 0.09, 8, 20),
-            new THREE.MeshBasicMaterial({ color: 0xd8b4fe })
+            new THREE.TorusGeometry(0.48, 0.09, 12, 28),
+            new THREE.MeshBasicMaterial({ color: 0xe9d5ff })
           );
-          ring.position.set(0, 0.04, -1.12);
+          ring.position.set(0, 0.04, -1.16);
           group.add(ring);
 
-          const f = new THREE.Mesh(
-            new THREE.ConeGeometry(0.38, 1.75, 8).rotateX(-Math.PI / 2),
-            new THREE.MeshBasicMaterial({ color: 0xc084fc, transparent: true, opacity: 0.95 })
-          );
-          f.position.set(0, 0.04, -1.95);
-          flameGroup.add(f);
+          const p = makePlasmaPlume(0xc084fc, 1.9, 0.36);
+          p.position.set(0, 0.04, -1.25);
+          flameGroup.add(p);
         } else if (isMine) {
-          // Variant 5 (GREEN): Heavy obsidian-and-lime gunship corvette with twin side nacelles
+          // Variant 5 (GREEN): Heavy obsidian-and-lime gunship corvette with twin armored nacelles
           const hull = new THREE.Mesh(
-            new THREE.BoxGeometry(1.05, 0.42, 2.35),
-            new THREE.MeshStandardMaterial({ color: 0x1e293b, emissive: 0x14532d, emissiveIntensity: 0.28, metalness: 0.6, roughness: 0.35 })
+            new THREE.BoxGeometry(1.08, 0.44, 2.4),
+            new THREE.MeshStandardMaterial({ map: shipTexMine, color: 0xffffff, emissive: 0x14532d, emissiveIntensity: 0.25, metalness: 0.68, roughness: 0.32 })
           );
           group.add(hull);
 
           const armor = new THREE.Mesh(
-            new THREE.BoxGeometry(1.12, 0.14, 1.6),
-            new THREE.MeshStandardMaterial({ color: 0x4ade80, emissive: 0x15803d, emissiveIntensity: 0.45, metalness: 0.5, roughness: 0.28 })
+            new THREE.BoxGeometry(1.16, 0.14, 1.65),
+            new THREE.MeshStandardMaterial({ color: 0x4ade80, emissive: 0x15803d, emissiveIntensity: 0.42, metalness: 0.6, roughness: 0.26 })
           );
-          armor.position.set(0, 0.22, -0.1);
+          armor.position.set(0, 0.23, -0.08);
           group.add(armor);
 
           const canopy = new THREE.Mesh(
-            new THREE.BoxGeometry(0.56, 0.24, 0.78),
-            new THREE.MeshStandardMaterial({ color: 0x86efac, emissive: 0x22c55e, emissiveIntensity: 0.55, metalness: 0.85, roughness: 0.15 })
+            new THREE.SphereGeometry(0.32, 12, 8),
+            new THREE.MeshStandardMaterial({ color: 0x86efac, emissive: 0x22c55e, emissiveIntensity: 0.58, metalness: 0.88, roughness: 0.12 })
           );
-          canopy.position.set(0, 0.3, 0.55);
+          canopy.scale.set(0.9, 0.55, 1.5);
+          canopy.position.set(0, 0.28, 0.58);
           group.add(canopy);
 
-          // Twin heavy side engine nacelles + green trim + forward cannons
-          const nacMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.65, roughness: 0.3 });
+          const nacMat = new THREE.MeshStandardMaterial({ map: shipTexMine, color: 0xffffff, metalness: 0.72, roughness: 0.28 });
           const trimMat = new THREE.MeshStandardMaterial({ color: 0x52e31d, emissive: 0x32cd32, emissiveIntensity: 0.55 });
-          const fMat = new THREE.MeshBasicMaterial({ color: 0x84cc16, transparent: true, opacity: 0.95 });
-          [-1.08, 1.08].forEach(x => {
-            const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.16, 0.9), nacMat);
+          [-1.12, 1.12].forEach(x => {
+            const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.16, 0.92), nacMat);
             bridge.position.set(x * 0.65, 0, -0.25);
             group.add(bridge);
 
-            const nac = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.48, 1.9), nacMat);
-            nac.position.set(x, 0.04, -0.35);
+            const nac = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.48, 1.98), nacMat);
+            nac.position.set(x, 0.04, -0.36);
             group.add(nac);
 
-            const strip = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.12, 1.55), trimMat);
-            strip.position.set(x, 0.26, -0.35);
+            const strip = new THREE.Mesh(new THREE.BoxGeometry(0.64, 0.11, 1.62), trimMat);
+            strip.position.set(x, 0.28, -0.36);
             group.add(strip);
 
-            const gun = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.75, 6).rotateX(Math.PI / 2), nacMat);
-            gun.position.set(x * 0.45, -0.02, 1.45);
+            const gun = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.82, 8).rotateX(Math.PI / 2), nacMat);
+            gun.position.set(x * 0.45, -0.02, 1.48);
             group.add(gun);
 
-            const f = new THREE.Mesh(shipFlameGeo, fMat);
-            f.position.set(x, 0.04, -1.95);
-            flameGroup.add(f);
+            group.add(makeThrusterNozzle(x, 0.04, -1.36, 0.24, 0x84cc16));
+            const p = makePlasmaPlume(0x84cc16, 1.7, 0.24);
+            p.position.set(x, 0.04, -1.46);
+            flameGroup.add(p);
           });
         } else {
-          // Variant 2 (ATTACK / BOT_ATTACK): Crimson-and-dark-titanium delta stealth fighter
+          // Variant 2 (ATTACK / BOT_ATTACK): Sculpted crimson-and-dark-titanium delta stealth fighter
           const deltaShape = new THREE.Shape();
-          deltaShape.moveTo(0, 1.85);
-          deltaShape.lineTo(0.68, 0.35);
-          deltaShape.lineTo(1.75, -0.95);
-          deltaShape.lineTo(0.85, -1.25);
-          deltaShape.lineTo(0.35, -0.95);
-          deltaShape.lineTo(-0.35, -0.95);
-          deltaShape.lineTo(-0.85, -1.25);
-          deltaShape.lineTo(-1.75, -0.95);
-          deltaShape.lineTo(-0.68, 0.35);
+          deltaShape.moveTo(0, 2.02); deltaShape.lineTo(0.72, 0.42); deltaShape.lineTo(1.88, -0.98);
+          deltaShape.lineTo(0.88, -1.32); deltaShape.lineTo(0.36, -0.98); deltaShape.lineTo(-0.36, -0.98);
+          deltaShape.lineTo(-0.88, -1.32); deltaShape.lineTo(-1.88, -0.98); deltaShape.lineTo(-0.72, 0.42);
           deltaShape.closePath();
-          group.add(makeShipExtrude(deltaShape, 0.24, 0xdc2626, 0x7f1d1d, 0.58, 0.32));
+          group.add(makeShipExtrudeTex(deltaShape, 0.24, shipTexAtk, 0xffffff, 0x450a0a, 0.68, 0.26));
 
-          // Dark titanium center spine
-          const spine = new THREE.Mesh(
-            new THREE.BoxGeometry(0.62, 0.28, 1.95),
-            new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.7, roughness: 0.3 })
-          );
-          spine.position.set(0, 0.16, -0.15);
+          // Layered dark titanium armored fuselage spine
+          const spineShape = new THREE.Shape();
+          spineShape.moveTo(0, 1.55); spineShape.lineTo(0.42, 0.15); spineShape.lineTo(0.48, -1.05);
+          spineShape.lineTo(-0.48, -1.05); spineShape.lineTo(-0.42, 0.15); spineShape.closePath();
+          const spine = makeShipExtrudeTex(spineShape, 0.22, shipTexMine, 0x94a3b8, 0x0f172a, 0.8, 0.24);
+          spine.position.set(0, 0.2, 0);
           group.add(spine);
 
-          // Amber stealth canopy
+          // Glossy curved amber-gold stealth canopy
           const canopy = new THREE.Mesh(
-            new THREE.ConeGeometry(0.28, 1.05, 5).rotateX(Math.PI / 2),
-            new THREE.MeshStandardMaterial({ color: 0xf59e0b, emissive: 0xb45309, emissiveIntensity: 0.55, metalness: 0.85, roughness: 0.15 })
+            new THREE.SphereGeometry(0.28, 14, 10),
+            new THREE.MeshStandardMaterial({ color: 0xf59e0b, emissive: 0xb45309, emissiveIntensity: 0.62, metalness: 0.92, roughness: 0.1 })
           );
-          canopy.position.set(0, 0.3, 0.45);
+          canopy.scale.set(0.84, 0.56, 2.05);
+          canopy.position.set(0, 0.34, 0.42);
           group.add(canopy);
 
-          // Twin angled stealth tail fins
-          const finMat = new THREE.MeshStandardMaterial({ color: 0x991b1b, metalness: 0.55, roughness: 0.3 });
-          [-0.65, 0.65].forEach(x => {
-            const fin = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.42, 0.78), finMat);
-            fin.position.set(x, 0.28, -0.82);
-            fin.rotation.z = x > 0 ? -0.35 : 0.35;
+          // Sculpted angled stealth tail fins
+          const finMat = new THREE.MeshStandardMaterial({ color: 0x7f1d1d, metalness: 0.65, roughness: 0.28 });
+          [-0.64, 0.64].forEach(x => {
+            const fin = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.44, 0.82), finMat);
+            fin.position.set(x, 0.32, -0.82);
+            fin.rotation.z = x > 0 ? -0.42 : 0.42;
             group.add(fin);
           });
 
-          // Twin amber-orange stealth exhaust plumes
-          const fMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.95 });
-          [-0.28, 0.28].forEach(x => {
-            const f = new THREE.Mesh(shipFlameGeo, fMat);
-            f.position.set(x, 0.04, -1.7);
-            flameGroup.add(f);
+          // Twin metallic thruster nozzles + layered additive amber-white plasma exhaust
+          [-0.32, 0.32].forEach(x => {
+            group.add(makeThrusterNozzle(x, 0.04, -1.06, 0.23, 0xfbbf24));
+            const p = makePlasmaPlume(0xf97316, 1.75, 0.23);
+            p.position.set(x, 0.04, -1.16);
+            flameGroup.add(p);
           });
         }
 
         group.add(flameGroup);
-        group.scale.setScalar(1.22);
+        group.scale.setScalar(1.3);
         group.userData.flame = flameGroup;
         return group;
       }
@@ -6580,6 +7027,22 @@
           renderView();
         });
       });
+      const mailDock = document.getElementById('btn-g3d-mail-dock');
+      if (mailDock) {
+        mailDock.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          SoundFX.click();
+          if (typeof openMailPopupModal === 'function') openMailPopupModal();
+        });
+      }
+      const planetsDock = document.getElementById('btn-g3d-planets-dock');
+      if (planetsDock) {
+        planetsDock.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          SoundFX.click();
+          if (typeof openMyPlanetsModal === 'function') openMyPlanetsModal();
+        });
+      }
       const clanDock = document.getElementById('btn-g3d-clan-dock');
       if (clanDock) {
         clanDock.addEventListener('click', (ev) => {
@@ -7018,7 +7481,27 @@
       document.querySelectorAll('[data-salvage-item]').forEach(b => b.addEventListener('click', () => salvageItem(b.dataset.salvageItem)));
       document.querySelectorAll('[data-upgrade-item]').forEach(b => b.addEventListener('click', () => upgradeClothingItem(b.dataset.upgradeItem)));
       const langSel = document.getElementById('sel-game-lang');
-      if (langSel) langSel.addEventListener('change', () => setGameLang(langSel.value));
+      const langApplyBtn = document.getElementById('btn-apply-game-lang');
+      if (langSel && langApplyBtn) {
+        const curLang = getGameLang();
+        const syncApplyBtn = () => {
+          if (langSel.value !== curLang) {
+            langApplyBtn.classList.remove('hidden');
+          } else {
+            langApplyBtn.classList.add('hidden');
+          }
+        };
+        langSel.addEventListener('change', syncApplyBtn);
+        langApplyBtn.addEventListener('click', () => {
+          const chosen = IG_LANGS.some(l => l.code === langSel.value) ? langSel.value : 'ru';
+          try { localStorage.setItem(IG_LANG_KEY, chosen); } catch (e) {}
+          if (typeof state !== 'undefined' && state) state.lang = chosen;
+          if (typeof saveState === 'function') saveState();
+          document.documentElement.lang = chosen;
+          document.documentElement.dir = (chosen === 'ar' || chosen === 'fa') ? 'rtl' : 'ltr';
+          window.location.reload();
+        });
+      }
       document.querySelectorAll('[data-activate-shield]').forEach(b => b.addEventListener('click', () => activateShield(b.dataset.activateShield)));
       document.querySelectorAll('[data-unequip]').forEach(b => b.addEventListener('click', () => unequipCategory(b.dataset.unequip, b.dataset.unequipId || null)));
       document.querySelectorAll('[data-inspect-item]').forEach(b => b.addEventListener('click', () => openItemModal(b.dataset.inspectItem)));
@@ -7154,9 +7637,12 @@
               <h3 class="text-sm font-bold text-white">🌐 Язык игры (20 языков)</h3>
               <p class="text-[11px] text-slate-400">Выбор сохраняется на устройстве и переводит интерфейс автоматически.</p>
             </div>
-            <select id="sel-game-lang" data-no-i18n class="rounded-xl bg-space-900 border border-cyan-400/40 px-3 py-2 text-xs font-bold text-white focus:outline-none focus:border-cyan-300">
-              ${IG_LANGS.map(l => `<option value="${l.code}" ${getGameLang() === l.code ? 'selected' : ''}>${l.label}</option>`).join('')}
-            </select>
+            <div class="flex items-center gap-2 shrink-0">
+              <select id="sel-game-lang" data-no-i18n class="rounded-xl bg-space-900 border border-cyan-400/40 px-3 py-2 text-xs font-bold text-white focus:outline-none focus:border-cyan-300">
+                ${IG_LANGS.map(l => `<option value="${l.code}" ${getGameLang() === l.code ? 'selected' : ''}>${l.label}</option>`).join('')}
+              </select>
+              <button type="button" id="btn-apply-game-lang" class="hidden px-3 py-2 rounded-xl text-xs font-extrabold bg-gradient-to-r from-cyan-500 to-emerald-500 hover:from-cyan-400 hover:to-emerald-400 text-space-950 shadow-lg transition whitespace-nowrap">Применить</button>
+            </div>
           </div>
 
             <div class="flex items-center gap-4">
