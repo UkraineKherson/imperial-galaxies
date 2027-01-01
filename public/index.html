@@ -1654,6 +1654,7 @@
         VAULT_STORAGE_KEY,
         VAULT_LAST_LOGIN_KEY,
         'ig_clans_vault',
+        'ig_cloud',
         'ig_mp_token',
         'ig_mp_name',
         'ig_chat_autotrans',
@@ -9116,7 +9117,7 @@
 
       const regBtn = document.getElementById('btn-reg-submit');
       if (regBtn) {
-        regBtn.addEventListener('click', () => {
+        regBtn.addEventListener('click', async () => {
           const login = (document.getElementById('reg-login')?.value || '').trim();
           const email = (document.getElementById('reg-email')?.value || '').trim();
           const pass = document.getElementById('reg-pass')?.value || '';
@@ -9125,7 +9126,14 @@
           if (pass.length < 4) return showToast('Ошибка', 'Пароль должен быть не короче 4 символов.', 'red');
           let h = 2166136261;
           for (let i = 0; i < pass.length; i++) { h ^= pass.charCodeAt(i); h = Math.imul(h, 16777619); }
+          if (window.igCloud) {
+            await window.igCloud.signOut();
+            const res = await window.igCloud.signIn(login, (h >>> 0).toString(16), true);
+            if (res === 'reload') return;
+            if (res === 'password') return showToast('Логин занят', 'Выберите другой логин.', 'red');
+          }
           state.account = { login, email, passHash: (h >>> 0).toString(16), registeredAt: Date.now() };
+          state.sessionActive = true;
           state.playerName = login;
           localStorage.setItem('ig_mp_name', login);
           if (window.igSyncOnlineName) window.igSyncOnlineName(login);
@@ -9146,7 +9154,8 @@
       document.querySelectorAll('[data-activate-shield]').forEach(b => b.addEventListener('click', () => activateShield(b.dataset.activateShield)));
       const logoutBtn = document.getElementById('btn-acct-logout');
       if (logoutBtn) {
-        logoutBtn.addEventListener('click', () => {
+        logoutBtn.addEventListener('click', async () => {
+          if (window.igCloud) await window.igCloud.signOut();
           state.account = null;
           showToast('Вы вышли из аккаунта', 'Можете войти или зарегистрировать новый.', 'cyan');
           saveState();
@@ -10321,7 +10330,8 @@
             };
           });
         }
-        overlay.querySelector('#auth-submit-btn').onclick = () => {
+        overlay.querySelector('#auth-submit-btn').onclick = async (ev) => {
+          const submitBtn = ev.currentTarget;
           const loginVal = (overlay.querySelector('#auth-login-in')?.value || '').trim();
           const passVal = overlay.querySelector('#auth-pass-in')?.value || '';
           const hashPass = (p) => {
@@ -10329,12 +10339,24 @@
             for (let i = 0; i < p.length; i++) { h ^= p.charCodeAt(i); h = Math.imul(h, 16777619); }
             return (h >>> 0).toString(16);
           };
+          const online = async (login, create) => {
+            if (!window.igCloud) return 'offline';
+            submitBtn.disabled = true;
+            showToast('Подключение к серверу…', 'После простоя сервер просыпается до минуты.', 'cyan');
+            try { return await window.igCloud.signIn(login, hashPass(passVal), create); }
+            finally { submitBtn.disabled = false; }
+          };
           if (mode === 'login') {
-            if (!state.account) return showToast('Аккаунт не найден', 'Сначала зарегистрируйтесь.', 'red');
-            const idOk = loginVal.toLowerCase() === String(state.account.login || '').toLowerCase()
-              || loginVal.toLowerCase() === String(state.account.email || '').toLowerCase();
-            if (!idOk || hashPass(passVal) !== state.account.passHash) {
-              return showToast('Ошибка входа', 'Неверный логин/email или пароль.', 'red');
+            const acc = state.account;
+            const idOk = acc && (loginVal.toLowerCase() === String(acc.login || '').toLowerCase()
+              || loginVal.toLowerCase() === String(acc.email || '').toLowerCase());
+            if (!idOk || hashPass(passVal) !== acc.passHash) {
+              if (loginVal.length < 2 || passVal.length < 4) return showToast('Ошибка входа', 'Неверный логин/email или пароль.', 'red');
+              const res = await online(loginVal, false);
+              if (res === 'reload') return;
+              if (res === 'offline') return showToast('Нет связи с сервером', 'Попробуйте ещё раз через минуту.', 'red');
+              if (res !== 'ok') return showToast('Ошибка входа', 'Неверный логин/email или пароль.', 'red');
+              state.account = { login: loginVal, email: '', passHash: hashPass(passVal), registeredAt: Date.now() };
             }
             state.playerName = state.account.login;
             state.sessionActive = true;
@@ -10344,11 +10366,16 @@
             saveState(); updateHeader(); renderView();
             overlay.remove();
             showToast('С возвращением!', `Вход выполнен как ${state.playerName}.`, 'green');
+            if (window.igCloud) window.igCloud.sync();
           } else {
             const emailVal = (overlay.querySelector('#auth-email-in')?.value || '').trim();
             if (loginVal.length < 2) return showToast('Ошибка', 'Логин от 2 символов.', 'red');
             if (!emailVal.includes('@') || emailVal.length < 5) return showToast('Ошибка', 'Введите корректный email.', 'red');
             if (passVal.length < 4) return showToast('Ошибка', 'Пароль от 4 символов.', 'red');
+            if (window.igCloud) await window.igCloud.signOut();
+            const res = await online(loginVal, true);
+            if (res === 'reload') return;
+            if (res === 'password') return showToast('Логин занят', 'Выберите другой логин или войдите со своим паролем.', 'red');
             state.account = { login: loginVal, email: emailVal, passHash: hashPass(passVal), registeredAt: Date.now() };
             state.playerName = loginVal;
             state.sessionActive = true;
@@ -10823,6 +10850,130 @@
 
   </script>
 
+<script>
+// Облачное сохранение: прогресс хранится на сервере и подхватывается с любого устройства.
+(function initCloud() {
+  const KEY = 'ig_cloud';
+  const read = () => { try { return JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) { return null; } };
+  const write = (s) => { try { localStorage.setItem(KEY, JSON.stringify(s)); } catch (e) {} };
+  let busy = false, lastSig = '', warned = false;
+
+  const b64 = (buf) => { const a = new Uint8Array(buf); let s = ''; for (let i = 0; i < a.length; i += 32768) s += String.fromCharCode.apply(null, a.subarray(i, i + 32768)); return btoa(s); };
+  const gzip = async (text) => b64(await new Response(new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
+  const gunzip = async (data) => JSON.parse(await new Response(new Blob([Uint8Array.from(atob(data), c => c.charCodeAt(0))]).stream().pipeThrough(new DecompressionStream('gzip'))).text());
+
+  async function api(name, body, timeout) {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), timeout || 20000);
+    try {
+      const text = JSON.stringify(body);
+      const r = await fetch('/api/cloud/' + name, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: text, signal: ctrl.signal, keepalive: text.length < 60000 });
+      return { status: r.status, body: await r.json().catch(() => ({})) };
+    } catch (e) {
+      return { status: 0, body: {} };
+    } finally {
+      clearTimeout(t);
+    }
+  }
+
+  // сервер уже после вайпа, а эта страница ещё нет — ждём штатного сброса по сокету
+  function staleWipe(wv) {
+    if (!wv) return false;
+    const mine = localStorage.getItem('ig_wipe_version');
+    if (mine === null) localStorage.setItem('ig_wipe_version', wv);
+    return mine !== null && mine !== String(wv);
+  }
+
+  function snapshot(login) {
+    const vaults = loadAllAccountVaults();
+    const own = String((state.account && state.account.login) || login).trim().toLowerCase();
+    return { state, vault: { key: own, value: vaults[own] || null }, clans: localStorage.getItem('ig_clans_vault') };
+  }
+
+  function writeVaults(data) {
+    if (data.vault && data.vault.value) {
+      const vaults = loadAllAccountVaults();
+      vaults[data.vault.key] = data.vault.value;
+      localStorage.setItem('ig_account_vaults', JSON.stringify(vaults));
+      localStorage.setItem('ig_last_account_login', data.vault.key);
+    }
+    if (data.clans) localStorage.setItem('ig_clans_vault', data.clans);
+  }
+
+  // Подставить серверное сохранение и перезагрузить игру. false — прогресса нет (после вайпа).
+  async function apply(sess, rev, packed) {
+    const data = packed ? await gunzip(packed) : null;
+    if (data) writeVaults(data);
+    write({ login: sess.login, token: sess.token, rev });
+    if (!data || !data.state) return false;
+    window.__igWipeInProgress = true; // не дать beforeunload затереть загруженное
+    localStorage.setItem(GAME_CONFIG.storageKey, JSON.stringify(data.state));
+    localStorage.setItem('ig_mp_name', data.state.playerName || sess.login);
+    window.location.reload();
+    return true;
+  }
+
+  async function push() {
+    const sess = read();
+    if (!sess || busy || window.__igWipeInProgress || !state.account || !state.sessionActive) return;
+    busy = true;
+    try {
+      const snap = snapshot(sess.login);
+      const sig = JSON.stringify(snap, (k, v) => (k === 'lastSavedAt' ? undefined : v));
+      if (sig === lastSig) return;
+      const data = await gzip(JSON.stringify(snap));
+      const r = await api('save', { login: sess.login, token: sess.token, baseRev: sess.rev, wv: localStorage.getItem('ig_wipe_version') || '1', data });
+      if (r.status === 200) { lastSig = sig; write({ ...sess, rev: r.body.rev }); }
+      else if (r.status === 409 && r.body.error === 'conflict') await apply(sess, r.body.rev, r.body.data);
+      else if (r.status === 403) localStorage.removeItem(KEY);
+    } finally {
+      busy = false;
+    }
+  }
+
+  // Проверить, не играли ли на другом устройстве, затем отправить своё
+  async function sync() {
+    if (!state.account || !state.sessionActive || window.__igWipeInProgress) return;
+    let sess = read();
+    if (!sess) {
+      // первый запуск после обновления: переносим прогресс из браузера на сервер
+      const login = state.account.login;
+      const r = await api('auth', { login, cred: state.account.passHash, create: true });
+      if (r.status === 403 && !warned) { warned = true; showToast('Логин занят', 'Прогресс под этим именем не сохраняется на сервере. Зарегистрируйте другой логин.', 'red'); }
+      if (r.status !== 200 || staleWipe(r.body.wipeVersion)) return;
+      sess = { login, token: r.body.token, rev: r.body.rev };
+      if (r.body.data && await apply(sess, r.body.rev, r.body.data)) return;
+      write(sess);
+    } else {
+      const r = await api('load', { login: sess.login, token: sess.token, rev: sess.rev });
+      if (r.status === 403) { localStorage.removeItem(KEY); return; }
+      if (r.status !== 200 || staleWipe(r.body.wipeVersion)) return;
+      if (r.body.rev !== sess.rev && r.body.data && await apply(sess, r.body.rev, r.body.data)) return;
+      write({ ...sess, rev: r.body.rev });
+    }
+    await push();
+  }
+
+  // Вход / регистрация: 'reload' | 'ok' | 'password' | 'none' | 'offline'
+  async function signIn(login, cred, create) {
+    const r = await api('auth', { login, cred, create }, 75000);
+    if (r.status === 403) return 'password';
+    if (r.status === 404) return 'none';
+    if (r.status !== 200 || staleWipe(r.body.wipeVersion)) return 'offline';
+    const sess = { login, token: r.body.token, rev: r.body.rev };
+    lastSig = '';
+    return await apply(sess, r.body.rev, r.body.data) ? 'reload' : 'ok';
+  }
+
+  window.igCloud = { sync, push, signIn, signOut: async () => { await push(); localStorage.removeItem(KEY); lastSig = ''; } };
+  window.addEventListener('load', () => setTimeout(sync, 1000));
+  setInterval(push, 60000);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') push(); else sync();
+  });
+})();
+</script>
+
 <script src="/socket.io/socket.io.js"></script>
 <script>
 (function initOnlineBridge() {
@@ -11058,12 +11209,19 @@
       sendRealStats();
     });
     socket.on('state', (st) => {
+      if (st.build && window.__igBuild && st.build !== window.__igBuild && !window.__igUpdating) {
+        window.__igUpdating = true;
+        if (typeof showToast === 'function') showToast('Игра обновлена', 'Перезагружаем…', 'cyan');
+        if (typeof saveStateNow === 'function') saveStateNow();
+        Promise.resolve(window.igCloud && window.igCloud.push()).finally(() => setTimeout(() => window.location.reload(), 1500));
+        return;
+      }
       if (st.wipeVersion) {
         const serverWv = String(st.wipeVersion);
         const prevWv = localStorage.getItem('ig_wipe_version');
         if (prevWv !== serverWv) {
           const hasOldSave = Object.keys(localStorage).some(
-            k => k !== 'ig_mp_token' && k !== 'ig_mp_name' && k !== 'ig_wipe_version' && k !== 'ig_account_vaults' && k !== 'ig_last_account_login' && k !== 'ig_clans_vault'
+            k => k !== 'ig_mp_token' && k !== 'ig_mp_name' && k !== 'ig_wipe_version' && k !== 'ig_account_vaults' && k !== 'ig_last_account_login' && k !== 'ig_clans_vault' && k !== 'ig_cloud' && !k.startsWith('ig_i18n')
           );
           window.__igWipeInProgress = true;
           if (typeof window.igWipeGameKeepVault === 'function') {
