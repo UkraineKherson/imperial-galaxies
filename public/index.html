@@ -423,8 +423,8 @@
       ratingScrapMult: 0.002,   // 1 scrap spent on upgrades = 0.002 rating points
       ratingPlanetBase: 0.5,    // Level 1 planet = 0.5 rating points; next level ×1.5 (+50%)
       ratingProtectRatio: 3,    // Cannot attack a player/bot 3x weaker in rating
-      botMaxPlanets: 20,        // Max neutral planets each smart bot can capture
-      botMaxRivalCaptures: 5,   // Additional rival planets each bot can capture (total cap: 25)
+      botMaxPlanets: 45,        // Max neutral planets each smart bot can capture
+      botMaxRivalCaptures: 5,   // Additional rival planets each bot can capture (total cap: 50)
       botCount: 10,             // Number of smart bots spawned across galaxies
       talents: [
         { id: 'attack',      name: 'Военная мощь',       category: 'attack',      icon: 'swords',     color: 'text-rose-400',    border: 'border-rose-400/35',    bg: 'from-rose-950/55 to-space-900/90',    bonusPerRank: 5, maxRank: Infinity, desc: 'Увеличивает атаку всего флота на +5% за ранг (без ограничений).' },
@@ -1235,8 +1235,8 @@
         });
         bot.scrap = (Number(bot.scrap) || 0) + scrapGain;
 
-        // 2. Spend all available scrap upgrading cheapest owned planets
-        upgradeBotPlanets(bot, 10);
+        // 2. Development-first AI: aggressively upgrade lowest-level owned planets with all available scrap
+        upgradeBotPlanets(bot, 20);
 
         // 2b. Bots spend their 20,000 crystals on 3-hour expeditions (1000 each)
         if (!Array.isArray(bot.expeditions)) bot.expeditions = [];
@@ -1278,11 +1278,37 @@
         const canTakeNeutral = planets.length < neutralCap;
         const canTakeRival = planets.length < totalCap && (bot.rivalCaptures || 0) < rivalCapExtra;
 
+        // 2c. AI Pirate Raids: bots hunt nearby pirate bases for loot (scrap, crystals, fleet XP) to fuel upgrades!
+        const pirateTargets = state.galaxyTargets.filter(t => t && t.owner === 'pirate' && !targetedIds.has(t.id));
+        if (pirateTargets.length > 0 && Math.random() < 0.42) {
+          pirateTargets.sort((a, b) => {
+            const ap = getWorldPos(a), bp = getWorldPos(b);
+            return Math.hypot(ap.x - sPos.x, ap.z - sPos.z) - Math.hypot(bp.x - sPos.x, bp.z - sPos.z);
+          });
+          const pBase = pirateTargets[0];
+          const pDef = (Number(pBase.fleet) || 20) * (1 + ((pBase.level || 1) - 1) * GAME_CONFIG.planetDefenseBonusPerLevel);
+          const needed = Math.max(15, Math.ceil(pDef * 1.25));
+          if (strongest.fleet >= needed + 10) {
+            const loss = Math.min(needed, Math.round(needed * 0.22));
+            strongest.fleet = Math.max(1, strongest.fleet - loss);
+            const pLoot = Math.round((pBase.rewardScrap || 250) * 1.4 + loss * 3.0);
+            const pCrys = 5 + Math.floor(Math.random() * 11);
+            bot.scrap = (Number(bot.scrap) || 0) + pLoot;
+            bot.crystals = (Number(bot.crystals) || 0) + pCrys;
+            bot.wins = (bot.wins || 0) + 1;
+            const upgs = upgradeBotPlanets(bot, 12);
+            state.galaxyTargets = state.galaxyTargets.filter(t => t.id !== pBase.id);
+            logBotWar(`☠️ ${bot.name} разгромил пиратов «${pBase.name}» ур.${pBase.level || 1} (+${fmtNum(pLoot)} обл.${upgs ? `, +${upgs} ур.` : ''})`);
+            if (typeof spawnPirates === 'function') setTimeout(() => spawnPirates(20), 0);
+            return;
+          }
+        }
+
         // Check if bot should launch an attack on ONE of the player's non-capital planets
         // Bots accumulate troops until strong enough to break defense + keep a garrison (no suicidal attacks).
         const myVulnerable = state.planets.filter(p => !p.isCapital && !targetedIds.has(p.id));
         const canAttackPlayer = canTakeRival && myVulnerable.length > 0 && !isProtectedByRatingRule(myBotRating, playerRating);
-        if (canAttackPlayer && Math.random() < 0.25) {
+        if (canAttackPlayer && Math.random() < 0.14) {
           myVulnerable.sort((a, b) => {
             const ap = getWorldPos(a), bp = getWorldPos(b);
             return Math.hypot(ap.x - sPos.x, ap.z - sPos.z) - Math.hypot(bp.x - sPos.x, bp.z - sPos.z);
@@ -1784,6 +1810,13 @@
         state.planets = state.planets.filter(p => p && !p.isBlackHole);
       }
       state.planets.forEach(p => { if (!p.galaxyId) p.galaxyId = 1; });
+      if (Array.isArray(state.bots)) {
+        state.bots.forEach(b => {
+          if (!b) return;
+          if ((b.maxPlanets || 0) < GAME_CONFIG.botMaxPlanets) b.maxPlanets = GAME_CONFIG.botMaxPlanets;
+          if ((b.maxRivalCaptures || 0) < GAME_CONFIG.botMaxRivalCaptures) b.maxRivalCaptures = GAME_CONFIG.botMaxRivalCaptures;
+        });
+      }
       // Scale existing saved galaxy coordinates by 1.5x ONCE so saved planets expand naturally
       if (!state._galaxyScaled15) {
         state.planets.forEach(p => {
@@ -9365,7 +9398,7 @@
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 class="text-xl sm:text-2xl font-extrabold text-white">Рейтинг империй <span class="text-cyan-300 text-base font-bold">(${rows.length} уч.)</span></h2>
-              <p class="text-xs text-slate-400">Формула: 1 флот = 0.005 • 1 обломок улучшений = 0.002 • ур. замка от 0.5 (×1.5 за след. уровень). Лимит ботов: 20 + до 5 у соперников (25).</p>
+              <p class="text-xs text-slate-400">Формула: 1 флот = 0.005 • 1 обломок улучшений = 0.002 • ур. замка от 0.5 (×1.5 за след. уровень). Лимит ботов: 45 + до 5 у соперников (50).</p>
             </div>
             <div class="px-3 py-1.5 rounded-xl bg-amber-500/15 border border-amber-400/35 text-xs text-amber-200 font-bold">
               Скорость: ×${simSpeed}
@@ -9400,7 +9433,7 @@
                         ${r.isMe ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/30 text-emerald-100 ml-1">Вы</span>' : (r.isRealPlayer ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/25 border border-cyan-400/40 text-cyan-200 ml-1">ИГРОК</span>' : '<span class="text-[10px] px-1.5 py-0.5 rounded bg-slate-700 text-slate-300 ml-1">ИИ</span>')}
                         ${r.isProtected ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-200 ml-1" title="Слабее вас в 3+ раза — нельзя атаковать">🛡 ×3</span>' : ''}
                       </td>
-                      <td class="px-3 py-3 text-right tabular-nums">${r.planets}${(r.isMe || r.isRealPlayer) ? '' : '/25'}</td>
+                      <td class="px-3 py-3 text-right tabular-nums">${r.planets}${(r.isMe || r.isRealPlayer) ? '' : '/50'}</td>
                       <td class="px-3 py-3 text-right tabular-nums text-cyan-300">${fmtNum(r.fleet)}</td>
                       <td class="px-3 py-3 text-right tabular-nums font-bold text-indigo-200">${r.playerLevel}</td>
                       <td class="px-3 py-3 text-right tabular-nums font-extrabold text-amber-200">${r.rating.toFixed(2)}</td>
