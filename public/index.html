@@ -1199,6 +1199,7 @@
         let best = null, bestCost = Infinity;
         for (const p of planets) {
           if (isPlanetUnderAttack(p.id)) continue;
+          if ((p.level || 1) >= 100) continue; // Bots try to upgrade cities up to level 100
           const c = getUpgradeCost(p.level);
           if (c < bestCost) { bestCost = c; best = p; }
         }
@@ -3638,11 +3639,12 @@
         state.scrap += lootScrap;
         state.stats.totalScrapEarned += lootScrap;
         const killedEnemy = Math.max(0, Math.floor(target.fleet));
-        const _vXpMult = getCombatXpMultiplier(getPlayerRating(), getTargetEntityRating(target));
-        const _vXpGain = Math.round(killedEnemy * _vXpMult);
+        const _vIsPvpOrBot = Boolean(target && (target.owner !== 'neutral' || target.isBlackHole || target.owner === 'pirate'));
+        const _vXpMult = _vIsPvpOrBot ? getCombatXpMultiplier(getPlayerRating(), getTargetEntityRating(target)) : 0;
+        const _vXpGain = _vIsPvpOrBot ? Math.round(killedEnemy * _vXpMult) : 0;
         state.stats.wins += 1;
         state.stats.totalShipsLost += playerLosses;
-        grantCombatXP(_vXpGain);
+        if (_vXpGain > 0) grantCombatXP(_vXpGain);
         if (target.owner !== 'neutral' && target.owner !== 'pirate' && !target.isBlackHole && state.clan) {
           const pvpPts = Math.max(10, Math.round(10 + (target.level || 1) * 5 + Math.sqrt(killedEnemy)));
           addClanPvpPoints(pvpPts, `победа над ${target.ownerName || 'игроком'}`);
@@ -3768,12 +3770,13 @@
         if (survivors > 0 && capital) {
           capital.fleet = (Number(capital.fleet) || 0) + survivors;
         }
-        const _lXpMult = getCombatXpMultiplier(getPlayerRating(), getTargetEntityRating(target));
-        const _lXpGain = Math.round(enemyLosses * _lXpMult);
-        const _lXpTag = _lXpMult === 2 ? ' (×2 опыт!)' : (_lXpMult === 0 ? ' (враг слабее ×2 — 0 опыта)' : '');
+        const _lIsPvpOrBot = Boolean(target && (target.owner !== 'neutral' || target.isBlackHole || target.owner === 'pirate'));
+        const _lXpMult = _lIsPvpOrBot ? getCombatXpMultiplier(getPlayerRating(), getTargetEntityRating(target)) : 0;
+        const _lXpGain = _lIsPvpOrBot ? Math.round(enemyLosses * _lXpMult) : 0;
+        const _lXpTag = !_lIsPvpOrBot ? ' (0 опыта — нейтральная планета)' : (_lXpMult === 2 ? ' (×2 опыт!)' : (_lXpMult === 0 ? ' (враг слабее ×2 — 0 опыта)' : ''));
         state.stats.losses += 1;
         state.stats.totalShipsLost += playerLosses;
-        grantCombatXP(_lXpGain);
+        if (_lXpGain > 0) grantCombatXP(_lXpGain);
 
         const _atkLossBonus = (getBonuses().lootAttack || 0) / 100;
         const _atkLossSalvage = Math.round(enemyLosses * 2.5 * (1 + _atkLossBonus));
@@ -5952,13 +5955,16 @@
 
                   <!-- CENTER royal-gold crest with planet name, level, fleet & close button -->
                   <div class="relative ig-gold-panel rounded-2xl px-4 sm:px-6 py-3 min-w-[168px] sm:min-w-[220px] text-center shadow-2xl border-2 border-amber-400/75">
-                    <button type="button" id="btn-close-sel-card" class="absolute -top-2.5 -right-2.5 w-6 h-6 rounded-full bg-rose-600 hover:bg-rose-500 border border-rose-200 text-white text-xs font-black flex items-center justify-center z-10 shadow-lg transition" title="Закрыть">✕</button>
+                    <button type="button" data-share-coords="${sel.id}" class="absolute -top-2.5 -right-2.5 w-7 h-7 rounded-full border-2 border-[#e5c16a] bg-[#0e204b] hover:bg-[#1a377a] text-amber-200 flex items-center justify-center z-10 shadow-lg transition" title="Поделиться координатами">
+                      <i data-lucide="share-2" class="w-3.5 h-3.5"></i>
+                    </button>
                     <button type="button" data-planet-info="${sel.id}" class="absolute -top-2.5 -left-2.5 px-1.5 h-6 rounded-full bg-sky-600 hover:bg-sky-500 border border-sky-200 text-white text-[10px] font-black flex items-center justify-center z-10 shadow-lg transition" title="Полная информация о планете">ℹ️ Инфа</button>
                     <div class="text-[9px] font-bold uppercase tracking-widest text-lime-300 mb-0.5">${sel.isCapital ? '👑 Столица' : 'Ваша планета'}</div>
                     <h3 data-no-i18n class="text-base sm:text-lg font-black text-amber-200 tracking-wide truncate max-w-[160px] sm:max-w-[210px] mx-auto uppercase">${sel.name}</h3>
                     <div class="text-[11px] sm:text-xs font-bold text-slate-200 tabular-nums mt-0.5">
                       Ур. <span class="text-amber-300">${sel.level}</span> <span class="text-slate-500">|</span> <span class="text-lime-300">${fmtNum(sel.fleet)}</span> кор.
                     </div>
+                    <div class="text-[9.5px] font-mono text-amber-200/75 mt-0.5">X: ${Math.round((getWorldPos(sel).x) || 0)} &nbsp;Y: ${Math.round((getWorldPos(sel).z) || 0)}</div>
                   </div>
 
                   <!-- RIGHT 2 round golden buttons -->
@@ -7850,7 +7856,17 @@
               const d = Math.hypot((v.x * 0.5 + 0.5) * rect.width - px, (-v.y * 0.5 + 0.5) * rect.height - py);
               if (d < bestD) { bestD = d; best = n; }
             });
-            if (best) handleGalaxyPlanetSelect(best.id);
+            if (best) {
+              handleGalaxyPlanetSelect(best.id);
+            } else if (selectedGalaxyPlanetId) {
+              selectedGalaxyPlanetId = null;
+              const panelEl = document.getElementById('ig-sel-planet-panel');
+              if (panelEl) panelEl.remove();
+            }
+          } else if (selectedGalaxyPlanetId) {
+            selectedGalaxyPlanetId = null;
+            const panelEl = document.getElementById('ig-sel-planet-panel');
+            if (panelEl) panelEl.remove();
           }
         }
       };
