@@ -1181,9 +1181,15 @@
             rewardScrap: myTarget.level * 120
           });
           const _dLossXp = Math.round(bLoss * _lossXpMult);
+          const _defLossBonus = (getBonuses().lootDefense || 0) / 100;
+          const _defLossSalvage = Math.round(bLoss * 2.5 * (1 + _defLossBonus));
+          if (_defLossSalvage > 0) {
+            state.scrap += _defLossSalvage;
+            state.stats.totalScrapEarned += _defLossSalvage;
+          }
           logEvent('defeat', `ПОТЕРЯ ПЛАНЕТЫ: Бот «${bot.name}» захватил ${myTarget.name}.`, {
             kind: 'defeat', target: myTarget.name, enemy: bot.name,
-            xp: _dLossXp, killed: bLoss, lost: Number(myTarget.fleet) || 0, gold: 0
+            xp: _dLossXp, killed: bLoss, lost: Number(myTarget.fleet) || 0, gold: _defLossSalvage, scrap: _defLossSalvage
           });
           showToast(`Потеряна планета ${myTarget.name}!`, `Её захватил бот «${bot.name}».`, 'red');
         } else {
@@ -1661,7 +1667,11 @@
     let _igLangTimer = null;
 
     function getGameLang() {
-      return (typeof state !== 'undefined' && state && state.lang) || localStorage.getItem(IG_LANG_KEY) || 'ru';
+      try {
+        const stored = localStorage.getItem(IG_LANG_KEY);
+        if (stored && IG_LANGS.some(l => l.code === stored)) return stored;
+      } catch (e) {}
+      return (typeof state !== 'undefined' && state && state.lang) || 'ru';
     }
 
     function restoreOriginalRussian() {
@@ -2423,7 +2433,7 @@
                     <div class="rounded-lg bg-black/35 border border-white/10 px-2 py-1 text-amber-200">⭐ Опыт: <strong class="text-white">+${fmtNum(rep.xp || 0)}</strong></div>
                     <div class="rounded-lg bg-black/35 border border-white/10 px-2 py-1 text-emerald-200">💀 Убито: <strong class="text-white">${fmtNum(rep.killed || 0)}</strong></div>
                     <div class="rounded-lg bg-black/35 border border-white/10 px-2 py-1 text-rose-200">💔 Потеряно: <strong class="text-white">${fmtNum(rep.lost || 0)}</strong></div>
-                    <div class="rounded-lg bg-black/35 border border-white/10 px-2 py-1 text-yellow-200">🪙 Золото: <strong class="text-white">+${fmtNum(rep.gold || rep.scrap || 0)}</strong></div>
+                    <div class="rounded-lg bg-black/35 border border-white/10 px-2 py-1 text-yellow-200">⚙️ Обломки: <strong class="text-white">+${fmtNum(rep.scrap || rep.gold || 0)}</strong></div>
                   </div>
                 ` : ''}
               </div>
@@ -3189,9 +3199,15 @@
         state.stats.totalShipsLost += playerLosses;
         grantCombatXP(_lXpGain);
 
+        const _atkLossBonus = (getBonuses().lootAttack || 0) / 100;
+        const _atkLossSalvage = Math.round(enemyLosses * 2.5 * (1 + _atkLossBonus));
+        if (_atkLossSalvage > 0) {
+          state.scrap += _atkLossSalvage;
+          state.stats.totalScrapEarned += _atkLossSalvage;
+        }
         logEvent('defeat', `ПОРАЖЕНИЕ у планеты ${target.name}. Остаток ${fmtNum(survivors)} кор. вернулся в столицу.${_lXpTag}`, {
           kind: 'defeat', target: target.name, enemy: target.ownerName || 'Гарнизон',
-          xp: _lXpGain, killed: enemyLosses, lost: playerLosses, gold: 0
+          xp: _lXpGain, killed: enemyLosses, lost: playerLosses, gold: _atkLossSalvage, scrap: _atkLossSalvage
         });
         SoundFX.defeat();
         showToast(
@@ -4152,7 +4168,7 @@
           <div class="rounded-lg bg-amber-500/10 border border-amber-400/25 px-2 py-1 text-amber-200 font-bold tabular-nums">⭐ Опыт: +${fmtNum(r.xp || 0)}</div>
           <div class="rounded-lg bg-lime-500/10 border border-lime-400/25 px-2 py-1 text-lime-200 font-bold tabular-nums">💀 Убито: ${fmtNum(r.killed || 0)}</div>
           <div class="rounded-lg bg-rose-500/10 border border-rose-400/25 px-2 py-1 text-rose-200 font-bold tabular-nums">💔 Потеряно: ${fmtNum(r.lost || 0)}</div>
-          <div class="rounded-lg bg-yellow-500/10 border border-yellow-400/25 px-2 py-1 text-yellow-200 font-bold tabular-nums">🪙 Золото: +${fmtNum(r.gold || 0)}</div>
+          <div class="rounded-lg bg-yellow-500/10 border border-yellow-400/25 px-2 py-1 text-yellow-200 font-bold tabular-nums">⚙️ Обломки: +${fmtNum(r.scrap || r.gold || 0)}</div>
         </div>
       ` : '';
       return `
@@ -5883,6 +5899,68 @@
       }
 
       // Collect ALL planets across ALL 10 galaxies
+      // Guarantee ZERO planet-on-planet overlap inside every galaxy (including around player capital!)
+      if (!window.__igOverlapFixedSig || window.__igOverlapFixedSig !== (state.planets.length + ':' + state.galaxyTargets.length)) {
+        const calcNodeRad = (n) => {
+          if (n.isBlackHole) return Math.min(9.5, 6.2 + Math.min(12, n.level || 1) * 0.26) + 2.5;
+          if (n.id === 'terra-1') return 4.6;
+          if (n.isMine) return n.isCapital ? 4.0 : (2.65 + Math.min(8, n.level || 1) * 0.08);
+          const b = 1.15 + (n.level || 1) * 0.22;
+          return n.isBonus ? b * 2.0 : b;
+        };
+        const byGal = {};
+        const seenIds = new Set();
+        [...state.planets, ...state.galaxyTargets].forEach(n => {
+          if (!n || seenIds.has(n.id)) return;
+          seenIds.add(n.id);
+          const g = n.galaxyId || 1;
+          if (!byGal[g]) byGal[g] = [];
+          byGal[g].push({ n, r: calcNodeRad(n), fixed: Boolean(n.id === 'terra-1' || (n.isCapital && n.isMine)) });
+        });
+        Object.values(byGal).forEach(list => {
+          for (let iter = 0; iter < 12; iter++) {
+            let moved = false;
+            for (let i = 0; i < list.length; i++) {
+              for (let j = i + 1; j < list.length; j++) {
+                const A = list[i], B = list[j];
+                if (A.n._global || B.n._global) continue;
+                let dx = (B.n.x3 || 0) - (A.n.x3 || 0);
+                let dz = (B.n.z3 || 0) - (A.n.z3 || 0);
+                let d = Math.hypot(dx, dz);
+                const minGap = A.r + B.r + 3.6;
+                if (d < minGap) {
+                  if (d < 0.01) { dx = 1; dz = 0.25; d = Math.hypot(dx, dz); }
+                  const push = (minGap - d);
+                  const ux = dx / d, uz = dz / d;
+                  if (A.fixed && !B.fixed) {
+                    B.n.x3 = +((B.n.x3 || 0) + ux * push).toFixed(2);
+                    B.n.z3 = +((B.n.z3 || 0) + uz * push).toFixed(2);
+                  } else if (B.fixed && !A.fixed) {
+                    A.n.x3 = +((A.n.x3 || 0) - ux * push).toFixed(2);
+                    A.n.z3 = +((A.n.z3 || 0) - uz * push).toFixed(2);
+                  } else {
+                    A.n.x3 = +((A.n.x3 || 0) - ux * push * 0.5).toFixed(2);
+                    A.n.z3 = +((A.n.z3 || 0) - uz * push * 0.5).toFixed(2);
+                    B.n.x3 = +((B.n.x3 || 0) + ux * push * 0.5).toFixed(2);
+                    B.n.z3 = +((B.n.z3 || 0) + uz * push * 0.5).toFixed(2);
+                  }
+                  [A.n, B.n].forEach(pn => {
+                    const eR = Math.hypot((pn.x3 || 0) / 168, (pn.z3 || 0) / 138);
+                    if (eR > 0.78) {
+                      const sc = 0.78 / eR;
+                      pn.x3 = +((pn.x3 || 0) * sc).toFixed(2);
+                      pn.z3 = +((pn.z3 || 0) * sc).toFixed(2);
+                    }
+                  });
+                  moved = true;
+                }
+              }
+            }
+            if (!moved) break;
+          }
+        });
+        window.__igOverlapFixedSig = state.planets.length + ':' + state.galaxyTargets.length;
+      }
       const allNodes = [
         ...state.planets.map(p => ({ ...p, isMine: true })),
         ...state.galaxyTargets.map(t => ({ ...t, isMine: false }))
@@ -6504,7 +6582,7 @@
       state.flights.forEach(fl => {
         // Fog of war: hide bot flights targeting other bots or neutral worlds!
         if (fl.ownerId && !myPlanetIdSet.has(fl.targetId)) return;
-        const pOrigin = (fl.type === 'bot_attack' ? state.galaxyTargets.find(t => t.id === fl.originPlanetId) : state.planets.find(p => p.id === fl.originPlanetId)) || state.planets[0];
+        const pOrigin = ((fl.type === 'bot_attack' || fl.type === 'bot_scout') ? state.galaxyTargets.find(t => t.id === fl.originPlanetId) : state.planets.find(p => p.id === fl.originPlanetId)) || state.galaxyTargets.find(t => t.id === fl.originPlanetId) || state.planets[0];
         const pTarget = state.galaxyTargets.find(t => t.id === fl.targetId) || state.planets.find(p => p.id === fl.targetId);
         if (!pOrigin || !pTarget) return;
         const aw = getWorldPos(pOrigin), bw = getWorldPos(pTarget);
@@ -7480,28 +7558,6 @@
       if (salvAllBtn) salvAllBtn.addEventListener('click', () => salvageAllUnequipped());
       document.querySelectorAll('[data-salvage-item]').forEach(b => b.addEventListener('click', () => salvageItem(b.dataset.salvageItem)));
       document.querySelectorAll('[data-upgrade-item]').forEach(b => b.addEventListener('click', () => upgradeClothingItem(b.dataset.upgradeItem)));
-      const langSel = document.getElementById('sel-game-lang');
-      const langApplyBtn = document.getElementById('btn-apply-game-lang');
-      if (langSel && langApplyBtn) {
-        const curLang = getGameLang();
-        const syncApplyBtn = () => {
-          if (langSel.value !== curLang) {
-            langApplyBtn.classList.remove('hidden');
-          } else {
-            langApplyBtn.classList.add('hidden');
-          }
-        };
-        langSel.addEventListener('change', syncApplyBtn);
-        langApplyBtn.addEventListener('click', () => {
-          const chosen = IG_LANGS.some(l => l.code === langSel.value) ? langSel.value : 'ru';
-          try { localStorage.setItem(IG_LANG_KEY, chosen); } catch (e) {}
-          if (typeof state !== 'undefined' && state) state.lang = chosen;
-          if (typeof saveState === 'function') saveState();
-          document.documentElement.lang = chosen;
-          document.documentElement.dir = (chosen === 'ar' || chosen === 'fa') ? 'rtl' : 'ltr';
-          window.location.reload();
-        });
-      }
       document.querySelectorAll('[data-activate-shield]').forEach(b => b.addEventListener('click', () => activateShield(b.dataset.activateShield)));
       document.querySelectorAll('[data-unequip]').forEach(b => b.addEventListener('click', () => unequipCategory(b.dataset.unequip, b.dataset.unequipId || null)));
       document.querySelectorAll('[data-inspect-item]').forEach(b => b.addEventListener('click', () => openItemModal(b.dataset.inspectItem)));
@@ -7635,13 +7691,13 @@
           <div class="glass-panel rounded-2xl p-4 border border-cyan-400/30 flex flex-wrap items-center justify-between gap-3">
             <div>
               <h3 class="text-sm font-bold text-white">🌐 Язык игры (20 языков)</h3>
-              <p class="text-[11px] text-slate-400">Выбор сохраняется на устройстве и переводит интерфейс автоматически.</p>
+              <p class="text-[11px] text-slate-400">Выберите язык и нажмите «Применить» для обновления интерфейса.</p>
             </div>
             <div class="flex items-center gap-2 shrink-0">
               <select id="sel-game-lang" data-no-i18n class="rounded-xl bg-space-900 border border-cyan-400/40 px-3 py-2 text-xs font-bold text-white focus:outline-none focus:border-cyan-300">
-                ${IG_LANGS.map(l => `<option value="${l.code}" ${getGameLang() === l.code ? 'selected' : ''}>${l.label}</option>`).join('')}
+                ${(() => { const selLang = window.__igPendingLang || getGameLang(); return IG_LANGS.map(l => `<option value="${l.code}" ${selLang === l.code ? 'selected' : ''}>${l.label}</option>`).join(''); })()}
               </select>
-              <button type="button" id="btn-apply-game-lang" class="hidden px-3 py-2 rounded-xl text-xs font-extrabold bg-gradient-to-r from-cyan-500 to-emerald-500 hover:from-cyan-400 hover:to-emerald-400 text-space-950 shadow-lg transition whitespace-nowrap">Применить</button>
+              <button type="button" id="btn-apply-game-lang" class="px-3 py-2 rounded-xl text-xs font-extrabold bg-gradient-to-r from-cyan-500 to-emerald-500 hover:from-cyan-400 hover:to-emerald-400 text-space-950 shadow-lg transition whitespace-nowrap">Применить</button>
             </div>
           </div>
 
@@ -7789,6 +7845,24 @@
       `;
     }
     function bindProfile() {
+      const langSel = document.getElementById('sel-game-lang');
+      const langApplyBtn = document.getElementById('btn-apply-game-lang');
+      if (langSel && langApplyBtn) {
+        langSel.addEventListener('change', () => {
+          window.__igPendingLang = langSel.value;
+        });
+        langApplyBtn.addEventListener('click', () => {
+          const chosenRaw = window.__igPendingLang || langSel.value;
+          const chosen = IG_LANGS.some(l => l.code === chosenRaw) ? chosenRaw : 'ru';
+          window.__igPendingLang = null;
+          try { localStorage.setItem(IG_LANG_KEY, chosen); } catch (e) {}
+          if (typeof state !== 'undefined' && state) state.lang = chosen;
+          if (typeof saveState === 'function') saveState();
+          document.documentElement.lang = chosen;
+          document.documentElement.dir = (chosen === 'ar' || chosen === 'fa') ? 'rtl' : 'ltr';
+          window.location.reload();
+        });
+      }
       document.getElementById('btn-rename').addEventListener('click', () => {
         openModal(`
           <h3 class="text-base font-bold text-white mb-3">Имя Императора</h3>
