@@ -5,12 +5,15 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const zlib = require('zlib');
+const store = require('./store');
+const mountCloud = require('./cloud');
 
 // Ник без символов, из которых можно собрать HTML/скрипт
 const safeName = (v, max = 24) => String(v || '').replace(/[<>"'`&]/g, '').trim().slice(0, max);
 
 const PORT = process.env.PORT || 3000;
-const SAVE_FILE = path.join(__dirname, 'save.json');
+const SAVE_FILE = path.join(__dirname, 'save.json'); // старый формат, читается один раз
+const WORLD_KEY = 'ig:world';
 const WIPE_VERSION = String(process.env.WIPE_VERSION || '1');
 
 const PROD_TABLE = {
@@ -111,40 +114,40 @@ function createFreshWorld() {
 }
 
 let world = createFreshWorld();
-if (fs.existsSync(SAVE_FILE)) {
-  try {
-    const loaded = JSON.parse(fs.readFileSync(SAVE_FILE, 'utf8'));
-    if (String(loaded.wipeVersion || '1') !== WIPE_VERSION) {
-      console.log('WIPE_VERSION changed -> creating fresh world!');
-      world = createFreshWorld();
-      world.wipeVersion = WIPE_VERSION;
-      fs.writeFileSync(SAVE_FILE, JSON.stringify(world), 'utf8');
-    } else {
-      world = loaded;
-      console.log('Loaded save.json:', Object.keys(world.players).length, 'players');
-    }
-  } catch (err) {
-    console.warn('Could not load save.json, starting fresh:', err.message);
-  }
-}
 world.wipeVersion = WIPE_VERSION;
 
-// Запись через временный файл: обрыв во время записи не повредит сохранение
-function saveWorldNow() {
+async function loadWorld() {
+  // ошибка связи с хранилищем останавливает запуск: пустой мир не должен затереть данные
+  let loaded = await store.get(WORLD_KEY);
+  if (!loaded && fs.existsSync(SAVE_FILE)) {
+    try { loaded = JSON.parse(fs.readFileSync(SAVE_FILE, 'utf8')); }
+    catch (e) { console.warn('Could not read save.json:', e.message); }
+  }
+  if (loaded && String(loaded.wipeVersion || '1') === WIPE_VERSION) {
+    world = loaded;
+    console.log('World loaded:', Object.keys(world.players).length, 'players');
+  } else if (loaded) {
+    console.log('WIPE_VERSION changed -> creating fresh world!');
+  }
+  world.wipeVersion = WIPE_VERSION;
+  await saveWorldNow();
+}
+
+// не чаще раза в 5 минут (экономим лимит бесплатного хранилища) и при остановке сервера
+async function saveWorldNow() {
   clearTimeout(saveTimer);
   saveTimer = null;
   try {
-    fs.writeFileSync(SAVE_FILE + '.tmp', JSON.stringify(world), 'utf8');
-    fs.renameSync(SAVE_FILE + '.tmp', SAVE_FILE);
+    await store.set(WORLD_KEY, world);
   } catch (e) {
     console.error('Save failed:', e.message);
   }
 }
 let saveTimer = null;
 function saveWorld() {
-  if (!saveTimer) saveTimer = setTimeout(saveWorldNow, 3000);
+  if (!saveTimer) saveTimer = setTimeout(saveWorldNow, 5 * 60 * 1000);
 }
-['SIGINT', 'SIGTERM'].forEach(sig => process.on(sig, () => { saveWorldNow(); process.exit(0); }));
+['SIGINT', 'SIGTERM'].forEach(sig => process.once(sig, () => { saveWorldNow().finally(() => process.exit(0)); }));
 
 function pushLog(text, type = 'info') {
   world.log.unshift({ id: crypto.randomUUID(), time: Date.now(), text, type });
@@ -291,17 +294,23 @@ setInterval(() => {
   broadcastState();
 }, 1000);
 
-setInterval(saveWorld, 15000);
+setInterval(saveWorld, 60000);
 
 const app = express();
 app.get('/api/wipe-check', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
-  res.json({ wipeVersion: WIPE_VERSION, players: Object.keys(world.players).length });
+  res.json({ wipeVersion: WIPE_VERSION, players: Object.keys(world.players).length, storage: store.kind });
 });
 // Сжатая главная страница: в разы быстрее загрузка по мобильной сети
-const INDEX_GZ = zlib.gzipSync(fs.readFileSync(path.join(__dirname, 'public', 'index.html')), { level: 9 });
-app.get(['/', '/index.html'], (req, res, next) => {
-  if (!req.acceptsEncodings('gzip')) return next();
+const INDEX_SRC = fs.readFileSync(path.join(__dirname, 'public', 'index.html'), 'utf8');
+const BUILD = crypto.createHash('sha1').update(INDEX_SRC).digest('hex').slice(0, 12);
+const INDEX_HTML = INDEX_SRC.replace('</head>', () => `<script>window.__igBuild='${BUILD}'</script>\n</head>`);
+const INDEX_GZ = zlib.gzipSync(INDEX_HTML, { level: 9 });
+app.get(['/', '/index.html'], (req, res) => {
+  if (!req.acceptsEncodings('gzip')) {
+    res.set('Cache-Control', 'no-store');
+    return res.type('html').send(INDEX_HTML);
+  }
   res.set({ 'Content-Type': 'text/html; charset=utf-8', 'Content-Encoding': 'gzip', 'Cache-Control': 'no-store, no-cache, must-revalidate', 'Vary': 'Accept-Encoding' });
   res.end(INDEX_GZ);
 });
@@ -314,6 +323,7 @@ app.use((req, res, next) => {
 });
 app.use('/img', express.static(path.join(__dirname, 'public', 'img'), { maxAge: '7d' }));
 app.use(express.static(path.join(__dirname, 'public')));
+mountCloud(app, WIPE_VERSION); // до общего express.json: тут свой лимит размера
 app.use(express.json());
 const regHits = new Map();
 setInterval(() => regHits.clear(), 60000);
@@ -465,6 +475,7 @@ function publicSnapshot() {
   return {
     now: Date.now(),
     wipeVersion: WIPE_VERSION,
+    build: BUILD,
     leaderboard,
     chat: world.chat.slice(0, 30)
   };
@@ -621,4 +632,9 @@ io.on('connection', (socket) => {
   });
 });
 
-server.listen(PORT, () => console.log(`Император Галактик онлайн-сервер запущен: http://localhost:${PORT}`));
+loadWorld().then(() => {
+  server.listen(PORT, () => console.log(`Император Галактик онлайн-сервер запущен: http://localhost:${PORT} (хранилище: ${store.kind})`));
+}).catch((e) => {
+  console.error('Не удалось открыть хранилище:', e.message);
+  process.exit(1);
+});
