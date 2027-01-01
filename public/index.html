@@ -334,7 +334,8 @@
         shards: 0,
         speedFragments: 0,
         scrap: 120,
-        crystals: 200, // Demo balance for testing expeditions
+        crystals: 10000, // Starting crystal grant for new players
+        _gift10kCrystalsGranted: true,
         initialFleet: 25,
         startingPlanet: {
           id: 'terra-1',
@@ -1064,11 +1065,13 @@
         const tgt = (rivalOnly.length > 0 && Math.random() < 0.65) ? rivalOnly[0] : rivalTargets[0];
         const defPow = tgt.fleet * (1 + (tgt.level - 1) * GAME_CONFIG.planetDefenseBonusPerLevel);
         const sendCount = Math.max(8, Math.ceil(defPow * 1.28));
-        // Occasionally scout a non-capital player planet (capitals cannot be scanned!)
-        const scoutableMine = state.planets.filter(p => !p.isCapital);
-        if (Math.random() < 0.08 && scoutableMine.length > 0) {
+        // Rarely scout a non-capital player planet (strictly capped to prevent spam; capitals cannot be scanned!)
+        const activeBotScouts = state.flights.filter(f => f.type === 'bot_scout');
+        const thisBotScouting = activeBotScouts.some(f => f.ownerId === bot.id);
+        const scoutableMine = state.planets.filter(p => !p.isCapital && p.id !== strongest.id);
+        if (activeBotScouts.length < 2 && !thisBotScouting && Math.random() < 0.025 && scoutableMine.length > 0) {
           const myP = scoutableMine[Math.floor(Math.random() * scoutableMine.length)];
-          const sDur = Math.max(6, Math.round(calcFlightDuration(strongest, myP) * 0.6));
+          const sDur = Math.max(8, Math.round(calcFlightDuration(strongest, myP) * 0.65));
           state.flights.push({
             uid: uid('bsct'),
             type: 'bot_scout',
@@ -1738,6 +1741,16 @@
         const dict = igLangCache[lang];
         const hasCyr = /[А-Яа-яЁё]/;
 
+        const planetNameSet = new Set();
+        try {
+          (state?.planets || []).forEach(p => { if (p && p.name) planetNameSet.add(String(p.name).trim()); });
+          (state?.galaxyTargets || []).forEach(t => { if (t && t.name) planetNameSet.add(String(t.name).trim()); });
+        } catch (e) {}
+        const isPlanetNameText = (s) => {
+          const clean = s.replace(/^[👑★✦🛡️⚔️👁️🚀↩️•·\s]+/, '').replace(/\s*·\s*\d+$/, '').replace(/^ваша\s+/i, '').trim();
+          return planetNameSet.has(s) || planetNameSet.has(clean);
+        };
+
         const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
         const nodes = [];
         let n;
@@ -1745,6 +1758,7 @@
           const par = n.parentElement;
           if (!par || ['SCRIPT', 'STYLE', 'INPUT', 'TEXTAREA', 'SELECT', 'OPTION'].includes(par.tagName)) continue;
           if (par.closest('[data-no-i18n]')) continue;
+          if (par.hasAttribute('data-focus-planet')) continue;
           let orig = _igOrigText.get(n);
           if (orig === undefined) {
             orig = n.nodeValue;
@@ -1753,6 +1767,7 @@
           }
           const trimmed = orig.trim();
           if (!trimmed || !hasCyr.test(trimmed)) continue;
+          if (isPlanetNameText(trimmed)) continue;
           nodes.push({ node: n, orig, trimmed });
         }
 
@@ -2315,6 +2330,148 @@
     }
 
     // Modal helper
+    let __igFleetModalTab = 'outgoing';
+    function openFleetPopupModal(tabOverride) {
+      if (tabOverride) __igFleetModalTab = tabOverride;
+      const now = Date.now();
+      const myIds = new Set(state.planets.map(p => p.id));
+      const vf = state.flights.filter(f => !f.ownerId || myIds.has(f.targetId));
+
+      const outgoing = vf.filter(f => f.type === 'attack' || f.type === 'return');
+      const incoming = vf.filter(f => f.type === 'bot_attack');
+      const scouts   = vf.filter(f => f.type === 'scout' || f.type === 'bot_scout');
+      const reinforce = vf.filter(f => f.type === 'transfer' || f.type === 'defend' || f.type === 'ally_help' || f.type === 'reinforce' || f.type === 'help');
+
+      // Smart default tab if current is empty and another has active flights
+      const map = { outgoing, incoming, scouts, reinforce };
+      if (!tabOverride && map[__igFleetModalTab].length === 0) {
+        if (incoming.length > 0) __igFleetModalTab = 'incoming';
+        else if (outgoing.length > 0) __igFleetModalTab = 'outgoing';
+        else if (scouts.length > 0) __igFleetModalTab = 'scouts';
+        else if (reinforce.length > 0) __igFleetModalTab = 'reinforce';
+      }
+      const list = map[__igFleetModalTab] || [];
+      const totalShips = list.reduce((s, f) => s + (Number(f.ships) || 0), 0);
+
+      const tabs = [
+        { id: 'outgoing', label: `Исходящие (${outgoing.length})` },
+        { id: 'incoming', label: `Входящие (${incoming.length})` },
+        { id: 'scouts',   label: `Разведка (${scouts.length})` },
+        { id: 'reinforce',label: `Подкрепления (${reinforce.length})` }
+      ];
+
+      const rowsHtml = list.length === 0
+        ? `<div class="rounded-xl bg-[#070f28]/80 border border-amber-400/20 p-6 text-center text-sm text-slate-400">В этой вкладке сейчас нет активных полётов.</div>`
+        : list.map(f => {
+            const isBotAtk = f.type === 'bot_attack';
+            const isBotScout = f.type === 'bot_scout';
+            const isReturn = f.type === 'return';
+            const isScout = f.type === 'scout' || isBotScout;
+            const isReinf = f.type === 'transfer' || f.type === 'defend' || f.type === 'ally_help' || f.type === 'reinforce' || f.type === 'help';
+            const botObj = (isBotAtk || isBotScout) ? state.bots.find(b => b.id === f.ownerId) : null;
+            const badgeBg = isBotAtk ? 'bg-rose-900/90 border-rose-400/50 text-rose-200'
+              : isScout ? 'bg-amber-900/80 border-amber-400/50 text-amber-200'
+              : isReturn ? 'bg-sky-900/85 border-sky-400/50 text-sky-200'
+              : isReinf ? 'bg-purple-900/85 border-purple-400/50 text-purple-200'
+              : 'bg-emerald-900/85 border-emerald-400/50 text-emerald-200';
+            const badgeTitle = f.type === 'attack' ? 'Атака'
+              : isBotAtk ? 'Атака!'
+              : isBotScout ? 'Враг. сканер'
+              : f.type === 'scout' ? 'Разведка'
+              : isReturn ? 'Возврат'
+              : f.type === 'transfer' ? 'Переброска'
+              : 'Подкрепление';
+            const fromSub = botObj ? botObj.name : (state.playerName || 'Вы');
+            const toSub = (isBotAtk || isBotScout || isReturn) ? (state.playerName || 'Ваша планета') : (f.ownerName || 'Цель');
+            const canSpeedup = (f.type === 'transfer' || f.type === 'defend');
+            const frags = typeof getSpeedFragments === 'function' ? getSpeedFragments() : 0;
+
+            return `
+              <div class="rounded-xl bg-[#0b1738]/95 border border-amber-400/35 px-2.5 py-2 flex items-center gap-2.5 sm:gap-4 shadow-lg">
+                <div class="shrink-0 w-24 sm:w-28 rounded-lg border px-2 py-1.5 text-center ${badgeBg}">
+                  <div class="text-[10px] font-bold leading-tight truncate">${badgeTitle}</div>
+                  <div class="text-xs font-black text-white tabular-nums mt-0.5" data-countdown-end="${f.arrivesAt}">${fmtDuration((f.arrivesAt - now) / 1000)}</div>
+                </div>
+                <div class="shrink-0 w-16 sm:w-20 text-sm sm:text-base font-extrabold text-white tabular-nums">${fmtNum(f.ships)}</div>
+                <div class="flex-1 min-w-0 flex items-center justify-center gap-2 sm:gap-3 text-xs">
+                  <div class="text-right min-w-0">
+                    <button type="button" data-fp-focus="${f.originPlanetId || ''}" data-no-i18n class="font-bold text-lime-300 hover:text-white underline decoration-dotted underline-offset-2 truncate max-w-[110px] sm:max-w-[150px] block ml-auto">${getOriginPlanetName(f)}</button>
+                    <div class="text-[10px] text-slate-400 truncate max-w-[110px] sm:max-w-[150px]">${fromSub}</div>
+                  </div>
+                  <span class="text-slate-400 font-bold shrink-0">→</span>
+                  <div class="text-left min-w-0">
+                    <button type="button" data-fp-focus="${f.targetId || ''}" data-no-i18n class="font-bold ${isBotAtk ? 'text-rose-300' : 'text-amber-200'} hover:text-white underline decoration-dotted underline-offset-2 truncate max-w-[110px] sm:max-w-[150px] block">${isBotScout ? 'ваша ' : ''}${f.targetName}</button>
+                    <div class="text-[10px] text-slate-400 truncate max-w-[110px] sm:max-w-[150px]">${toSub}</div>
+                  </div>
+                </div>
+                <div class="shrink-0">
+                  ${canSpeedup ? `
+                    <button type="button" data-fp-speedup="${f.uid}" class="px-2.5 py-1.5 rounded-lg text-[10px] font-black border transition ${frags > 0 ? 'bg-amber-500/25 border-amber-300/70 text-amber-200 hover:bg-amber-500/40' : 'bg-slate-800/70 border-slate-600/50 text-slate-500 cursor-not-allowed'}" ${frags > 0 ? '' : 'disabled'} title="Ускорить полёт на 66%">
+                      ⚡ −66%
+                    </button>
+                  ` : `<div class="w-9 h-9 rounded-lg bg-amber-500/10 border border-amber-400/25 flex items-center justify-center text-sm">${isBotAtk ? '🚨' : (isScout ? '👁️' : (isReturn ? '↩️' : '⚔️'))}</div>`}
+                </div>
+              </div>
+            `;
+          }).join('');
+
+      openModal(`
+        <div class="relative rounded-2xl border-2 border-[#d4a644] bg-gradient-to-b from-[#0f1f4a] to-[#08122e] shadow-[0_0_38px_rgba(212,166,68,0.28)] p-3 sm:p-4 text-white w-full max-w-2xl mx-auto">
+          <div class="flex items-center justify-between gap-3 rounded-xl border border-[#d4a644]/75 bg-[#091536] px-3 py-2 mb-3">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <div class="w-9 h-9 rounded-full border-2 border-[#d4a644] bg-amber-950/70 flex items-center justify-center text-base shrink-0">⚔️</div>
+              <h3 class="text-base sm:text-lg font-extrabold text-amber-100 tracking-wide truncate">Текущие полёты</h3>
+            </div>
+            <button type="button" id="btn-fp-close" class="w-9 h-9 rounded-lg border-2 border-[#d4a644] bg-gradient-to-b from-rose-600 to-rose-800 hover:from-rose-500 hover:to-rose-700 text-white text-lg font-black flex items-center justify-center shrink-0 transition" title="Закрыть">×</button>
+          </div>
+
+          <div class="grid grid-cols-2 sm:grid-cols-4 gap-1 rounded-full bg-[#060e26] border border-[#d4a644]/40 p-1 mb-3">
+            ${tabs.map(t => `
+              <button type="button" data-fp-tab="${t.id}" class="px-2.5 py-1.5 rounded-full text-[11px] font-bold transition whitespace-nowrap ${
+                __igFleetModalTab === t.id
+                  ? 'bg-gradient-to-b from-[#1e3776] to-[#112352] border border-[#e5c16a] text-amber-100 shadow-inner'
+                  : 'border border-transparent text-slate-300 hover:text-white'
+              }">${t.label}</button>
+            `).join('')}
+          </div>
+
+          <div class="flex items-center justify-between text-[11px] text-amber-200/90 font-bold px-1 mb-2">
+            <span>Войска в пути: <strong class="text-white tabular-nums">${fmtNum(totalShips)}</strong> кор.</span>
+            <span class="text-slate-400">Всего полётов: ${vf.length}</span>
+          </div>
+
+          <div class="max-h-[52vh] overflow-y-auto space-y-2 pr-0.5">
+            ${rowsHtml}
+          </div>
+        </div>
+      `);
+
+      const modalRoot = document.getElementById('modal-root') || document;
+      const closeB = document.getElementById('btn-fp-close');
+      if (closeB) closeB.onclick = () => closeModal();
+      modalRoot.querySelectorAll('[data-fp-tab]').forEach(b => {
+        b.onclick = () => {
+          SoundFX.click();
+          openFleetPopupModal(b.dataset.fpTab);
+        };
+      });
+      modalRoot.querySelectorAll('[data-fp-focus]').forEach(b => {
+        b.onclick = () => {
+          const pid = b.dataset.fpFocus;
+          closeModal();
+          if (pid && typeof focusPlanetInGalaxy === 'function') focusPlanetInGalaxy(pid);
+        };
+      });
+      modalRoot.querySelectorAll('[data-fp-speedup]').forEach(b => {
+        b.onclick = () => {
+          if (typeof speedupFlight === 'function') {
+            speedupFlight(b.dataset.fpSpeedup);
+            openFleetPopupModal(__igFleetModalTab);
+          }
+        };
+      });
+    }
+
     function openModal(html) {
       const overlay = document.getElementById('modal-overlay');
       const content = document.getElementById('modal-content');
@@ -3764,7 +3921,7 @@
                 <div class="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <div class="text-xs uppercase tracking-widest text-cyan-400 font-semibold">Текущая планета</div>
-                    <h2 class="text-2xl sm:text-3xl font-extrabold text-white tracking-tight mt-0.5">${p.name}</h2>
+                    <h2 data-no-i18n class="text-2xl sm:text-3xl font-extrabold text-white tracking-tight mt-0.5">${p.name}</h2>
                   </div>
                   <div class="px-3 py-1.5 rounded-xl bg-gradient-to-r from-amber-500/20 to-yellow-500/10 border border-amber-400/40 text-amber-300 font-bold text-sm">
                     Уровень ${p.level}
@@ -3971,7 +4128,7 @@
                       }
                       <div>
                         <div class="flex items-center gap-2">
-                          <h3 class="text-base font-bold text-white">${p.name}</h3>
+                          <h3 data-no-i18n class="text-base font-bold text-white">${p.name}</h3>
                           ${isActive ? `<span class="text-[10px] px-2 py-0.5 rounded-full bg-cyan-500/25 text-cyan-200 font-semibold">Активная</span>` : ''}
                         </div>
                         <p class="text-xs text-slate-400">${p.system} • Уровень ${p.level}</p>
@@ -4084,10 +4241,11 @@
 
             const renderFlightCard = (f, accentBar) => {
               const pct = Math.min(100, Math.max(0, ((now - f.startedAt) / Math.max(1, f.arrivesAt - f.startedAt)) * 100));
+              const scoutBot = f.type === 'bot_scout' ? state.bots.find(b => b.id === f.ownerId) : null;
               const label = f.type === 'attack' ? '⚔️ Атака'
                 : f.type === 'bot_attack' ? '🚨 Атака на вас!'
                 : f.type === 'scout' ? '👁️ Разведка'
-                : f.type === 'bot_scout' ? '👁️ Враг. разведка'
+                : f.type === 'bot_scout' ? `👁️ Враг. разведка${scoutBot ? ` («${scoutBot.name}»)` : ''}`
                 : f.type === 'transfer' ? '🛡️ Переброска'
                 : (f.type === 'defend' || f.type === 'ally_help' || f.type === 'reinforce' || f.type === 'help') ? '🤝 Помощь союзника'
                 : '↩️ Возвращение';
@@ -4098,7 +4256,7 @@
                       ${label}:
                       <button type="button" data-focus-planet="${f.originPlanetId || ''}" class="text-cyan-200 hover:text-white underline decoration-dotted underline-offset-2 ml-0.5">${getOriginPlanetName(f)}</button>
                       <span class="text-slate-400"> → </span>
-                      <button type="button" data-focus-planet="${f.targetId || ''}" class="${f.type === 'bot_attack' ? 'text-rose-300' : 'text-lime-300'} hover:text-white underline decoration-dotted underline-offset-2">${f.targetName}</button>
+                      <button type="button" data-focus-planet="${f.targetId || ''}" class="${f.type === 'bot_attack' ? 'text-rose-300' : 'text-lime-300'} hover:text-white underline decoration-dotted underline-offset-2">${f.type === 'bot_scout' ? 'ваша ' : ''}${f.targetName}</button>
                     </span>
                     <span class="text-cyan-300 font-bold tabular-nums shrink-0" data-countdown-end="${f.arrivesAt}">${fmtDuration((f.arrivesAt - now) / 1000)}</span>
                   </div>
@@ -4153,7 +4311,7 @@
                   <div class="flex items-center gap-2.5">
                     ${renderPlanetSphere(p.theme, 'w-8 h-8')}
                     <div>
-                      <div class="text-xs font-bold text-white">${p.name}</div>
+                      <div data-no-i18n class="text-xs font-bold text-white">${p.name}</div>
                       <div class="text-[10px] text-slate-400">Уровень ${p.level}</div>
                     </div>
                   </div>
@@ -4505,7 +4663,7 @@
                   <span class="flex items-center gap-1 text-rose-300"><span class="w-2 h-2 rounded-full bg-rose-900 ring-1 ring-rose-500/70"></span> ×2+</span>
                   <span class="flex items-center gap-1 text-amber-300">👑 ${capCount}</span>
                 </div>
-                <button type="button" id="btn-g3d-reset" class="ig-gold-btn px-2.5 py-1.5 rounded-full text-[10px] font-bold flex items-center gap-1" title="Центрировать камеру">
+                <button type="button" id="btn-g3d-reset" class="ig-gold-btn px-2.5 py-1.5 rounded-full text-[10px] font-bold flex items-center gap-1" title="К моей столице">
                   <i data-lucide="rotate-ccw" class="w-3.5 h-3.5"></i><span class="hidden sm:inline">Центр</span>
                 </button>
                 <button type="button" id="btn-g3d-list-toggle" class="ig-gold-btn px-2.5 py-1.5 rounded-full text-[10px] font-bold flex items-center gap-1" title="Список целей">
@@ -4591,7 +4749,7 @@
                   <div class="relative ig-gold-panel rounded-2xl px-4 sm:px-6 py-3 min-w-[168px] sm:min-w-[220px] text-center shadow-2xl border-2 border-amber-400/75">
                     <button type="button" id="btn-close-sel-card" class="absolute -top-2.5 -right-2.5 w-6 h-6 rounded-full bg-rose-600 hover:bg-rose-500 border border-rose-200 text-white text-xs font-black flex items-center justify-center z-10 shadow-lg transition" title="Закрыть">✕</button>
                     <div class="text-[9px] font-bold uppercase tracking-widest text-lime-300 mb-0.5">${sel.isCapital ? '👑 Столица' : 'Ваша планета'}</div>
-                    <h3 class="text-base sm:text-lg font-black text-amber-200 tracking-wide truncate max-w-[160px] sm:max-w-[210px] mx-auto uppercase">${sel.name}</h3>
+                    <h3 data-no-i18n class="text-base sm:text-lg font-black text-amber-200 tracking-wide truncate max-w-[160px] sm:max-w-[210px] mx-auto uppercase">${sel.name}</h3>
                     <div class="text-[11px] sm:text-xs font-bold text-slate-200 tabular-nums mt-0.5">
                       Ур. <span class="text-amber-300">${sel.level}</span> <span class="text-slate-500">|</span> <span class="text-lime-300">${fmtNum(sel.fleet)}</span> кор.
                     </div>
@@ -4623,7 +4781,7 @@
                   <div class="planet-sphere w-11 h-11 sm:w-12 sm:h-12 shrink-0 shadow-lg border border-white/20" style="background: ${selStyle.sphere};"></div>
                   <div class="min-w-0">
                     <div class="flex flex-wrap items-center gap-1.5">
-                      <h3 class="text-sm sm:text-base font-bold text-white truncate">${sel.name}</h3>
+                      <h3 data-no-i18n class="text-sm sm:text-base font-bold text-white truncate">${sel.name}</h3>
                       <span class="text-[10px] font-bold px-2 py-0.5 rounded-full ${selStyle.badge}">
                         ${sel.owner === 'neutral' ? 'Нейтральная' : `${sel.ownerName} • ${selStyle.label}`}
                       </span>
@@ -4928,13 +5086,136 @@
         }
       }
 
-      // Instanced debris belt rocks (single draw call)
+      // Shared high-detail procedural rocky regolith albedo + bump textures (512x512) for belt debris & giant asteroids
+      const getSharedRockTextures = () => {
+        const S = 512;
+        const colC = document.createElement('canvas'); colC.width = S; colC.height = S;
+        const colX = colC.getContext('2d');
+        const bmpC = document.createElement('canvas'); bmpC.width = S; bmpC.height = S;
+        const bmpX = bmpC.getContext('2d');
+        const trng = seededRand(9931);
+
+        colX.fillStyle = '#8b7760';
+        colX.fillRect(0, 0, S, S);
+        bmpX.fillStyle = '#808080';
+        bmpX.fillRect(0, 0, S, S);
+
+        for (let i = 0; i < 240; i++) {
+          const px = trng() * S, py = trng() * S, r = 18 + trng() * 58;
+          const g = colX.createRadialGradient(px, py, 2, px, py, r);
+          const pick = trng();
+          const c = pick < 0.36 ? 'rgba(176,151,122,0.22)' : (pick < 0.72 ? 'rgba(62,50,42,0.26)' : 'rgba(92,102,118,0.16)');
+          g.addColorStop(0, c);
+          g.addColorStop(1, 'rgba(0,0,0,0)');
+          colX.fillStyle = g;
+          colX.fillRect(px - r, py - r, r * 2, r * 2);
+
+          const bg = bmpX.createRadialGradient(px, py, 2, px, py, r);
+          bg.addColorStop(0, pick < 0.5 ? 'rgba(215,215,215,0.20)' : 'rgba(40,40,40,0.22)');
+          bg.addColorStop(1, 'rgba(128,128,128,0)');
+          bmpX.fillStyle = bg;
+          bmpX.fillRect(px - r, py - r, r * 2, r * 2);
+        }
+
+        for (let i = 0; i < 160; i++) {
+          let lx = trng() * S, ly = trng() * S;
+          colX.strokeStyle = `rgba(28,22,18,${0.18 + trng() * 0.25})`;
+          colX.lineWidth = 0.7 + trng() * 1.4;
+          colX.beginPath(); colX.moveTo(lx, ly);
+          bmpX.strokeStyle = 'rgba(20,20,20,0.35)';
+          bmpX.lineWidth = colX.lineWidth + 0.5;
+          bmpX.beginPath(); bmpX.moveTo(lx, ly);
+          const steps = 3 + Math.floor(trng() * 5);
+          for (let s = 0; s < steps; s++) {
+            lx += (trng() - 0.5) * 28;
+            ly += (trng() - 0.5) * 28;
+            colX.lineTo(lx, ly);
+            bmpX.lineTo(lx, ly);
+          }
+          colX.stroke();
+          bmpX.stroke();
+        }
+
+        for (let i = 0; i < 95; i++) {
+          const px = trng() * S, py = trng() * S;
+          const r = i < 14 ? (16 + trng() * 30) : (3 + trng() * 14);
+          colX.beginPath(); colX.arc(px, py, r * 1.12, 0, Math.PI * 2);
+          colX.fillStyle = 'rgba(198,176,148,0.28)';
+          colX.fill();
+          const cg = colX.createRadialGradient(px - r * 0.2, py - r * 0.2, r * 0.12, px, py, r);
+          cg.addColorStop(0, 'rgba(30,24,20,0.72)');
+          cg.addColorStop(0.75, 'rgba(54,44,36,0.55)');
+          cg.addColorStop(1, 'rgba(155,134,108,0.32)');
+          colX.beginPath(); colX.arc(px, py, r, 0, Math.PI * 2);
+          colX.fillStyle = cg;
+          colX.fill();
+          colX.strokeStyle = 'rgba(214,194,166,0.35)';
+          colX.lineWidth = Math.max(0.8, r * 0.08);
+          colX.stroke();
+
+          bmpX.beginPath(); bmpX.arc(px, py, r * 1.14, 0, Math.PI * 2);
+          bmpX.fillStyle = 'rgba(240,240,240,0.55)';
+          bmpX.fill();
+          const bg2 = bmpX.createRadialGradient(px, py, r * 0.1, px, py, r);
+          bg2.addColorStop(0, 'rgba(10,10,10,0.9)');
+          bg2.addColorStop(0.8, 'rgba(55,55,55,0.7)');
+          bg2.addColorStop(1, 'rgba(215,215,215,0.65)');
+          bmpX.beginPath(); bmpX.arc(px, py, r, 0, Math.PI * 2);
+          bmpX.fillStyle = bg2;
+          bmpX.fill();
+        }
+
+        for (let i = 0; i < 4200; i++) {
+          const px = trng() * S, py = trng() * S;
+          const light = trng() > 0.5;
+          colX.fillStyle = light ? 'rgba(220,202,178,0.16)' : 'rgba(20,16,12,0.20)';
+          colX.fillRect(px, py, 1.5, 1.5);
+          bmpX.fillStyle = light ? 'rgba(255,255,255,0.25)' : 'rgba(0,0,0,0.28)';
+          bmpX.fillRect(px, py, 1.5, 1.5);
+        }
+
+        const map = new THREE.CanvasTexture(colC);
+        map.wrapS = map.wrapT = THREE.RepeatWrapping;
+        const bumpMap = new THREE.CanvasTexture(bmpC);
+        bumpMap.wrapS = bumpMap.wrapT = THREE.RepeatWrapping;
+        return { map, bumpMap };
+      };
+      const sharedRockTex = (beltMatrices.length > 0 || allGiantAsteroids.length > 0) ? getSharedRockTextures() : null;
+
+      // Instanced textured rocky debris belt (single draw call + natural per-rock color variation)
       if (beltMatrices.length > 0) {
-        const beltGeo = new THREE.DodecahedronGeometry(1, 0);
-        const beltMat = new THREE.MeshStandardMaterial({ color: 0x8b7e99, roughness: 0.88, metalness: 0.25, emissive: 0x1e1828 });
+        const beltGeo = new THREE.IcosahedronGeometry(1, 2);
+        const bPos = beltGeo.attributes.position;
+        for (let vi = 0; vi < bPos.count; vi++) {
+          const x = bPos.getX(vi), y = bPos.getY(vi), z = bPos.getZ(vi);
+          const len = Math.hypot(x, y, z) || 1;
+          const nx = x / len, ny = y / len, nz = z / len;
+          const d = 1.0
+            + 0.16 * Math.sin(nx * 3.1 + ny * 2.4) * Math.cos(nz * 2.9)
+            + 0.08 * Math.cos(nx * 6.2 - nz * 5.1)
+            + 0.05 * Math.sin(ny * 8.4 + nx * 7.3);
+          bPos.setXYZ(vi, nx * d * 1.15, ny * d * 0.85, nz * d);
+        }
+        beltGeo.computeVertexNormals();
+        const beltMat = new THREE.MeshStandardMaterial({
+          map: sharedRockTex.map,
+          bumpMap: sharedRockTex.bumpMap,
+          bumpScale: 0.22,
+          roughness: 0.94,
+          metalness: 0.16,
+          color: 0xffffff
+        });
         const beltMesh = new THREE.InstancedMesh(beltGeo, beltMat, beltMatrices.length);
-        beltMatrices.forEach((m, i) => beltMesh.setMatrixAt(i, m));
+        const rockPalette = [0xd6c3a8, 0xb2a08c, 0x99959e, 0x877768, 0x7c8696, 0xc2aa8c];
+        const tmpCol = new THREE.Color();
+        const crng = seededRand(5521);
+        beltMatrices.forEach((m, i) => {
+          beltMesh.setMatrixAt(i, m);
+          tmpCol.setHex(rockPalette[Math.floor(crng() * rockPalette.length)]);
+          beltMesh.setColorAt(i, tmpCol);
+        });
         beltMesh.instanceMatrix.needsUpdate = true;
+        if (beltMesh.instanceColor) beltMesh.instanceColor.needsUpdate = true;
         scene.add(beltMesh);
       }
 
@@ -4948,15 +5229,73 @@
         scene.add(bcMesh);
       }
 
-      // Instanced giant asteroids inside galaxies (obstacle avoidance + visual scale)
+      // Instanced realistic sculpted & cratered giant asteroids (obstacle avoidance + visual scale)
       if (allGiantAsteroids.length > 0) {
-        const astGeo = new THREE.IcosahedronGeometry(1, 1);
-        const astMat = new THREE.MeshStandardMaterial({ color: 0x6b5d56, roughness: 0.92, metalness: 0.3, emissive: 0x261a14 });
+        const astRnd = seededRand(77123);
+        const astGeo = new THREE.SphereGeometry(1, 44, 34);
+        const pos = astGeo.attributes.position;
+        // Precompute 28 realistic 3D impact craters (direction, radius, depth)
+        const craters = [];
+        for (let ci = 0; ci < 28; ci++) {
+          const theta = astRnd() * Math.PI * 2;
+          const phi = Math.acos(2 * astRnd() - 1);
+          const cx = Math.sin(phi) * Math.cos(theta);
+          const cy = Math.cos(phi);
+          const cz = Math.sin(phi) * Math.sin(theta);
+          const isHuge = ci < 4;
+          craters.push({
+            x: cx, y: cy, z: cz,
+            rad: isHuge ? (0.38 + astRnd() * 0.16) : (0.12 + astRnd() * 0.22),
+            depth: isHuge ? (0.20 + astRnd() * 0.08) : (0.06 + astRnd() * 0.10),
+            rim: isHuge ? 0.065 : 0.03
+          });
+        }
+        // Sculpt lumpy double-lobed rocky shape + ridges + carved craters
+        for (let vi = 0; vi < pos.count; vi++) {
+          let x = pos.getX(vi), y = pos.getY(vi), z = pos.getZ(vi);
+          const len = Math.hypot(x, y, z) || 1;
+          const nx = x / len, ny = y / len, nz = z / len;
+          // Double-lobed potato silhouette + waist crease
+          let disp = 1.0
+            + 0.14 * Math.sin(nx * 2.2 + 0.4) * Math.cos(nz * 1.9)
+            - 0.11 * Math.exp(-Math.pow(nx * 3.1, 2))
+            + 0.075 * Math.sin(nx * 5.3 + ny * 3.7) * Math.cos(nz * 4.9)
+            + 0.042 * Math.sin(ny * 8.5 + nz * 7.2) * Math.sin(nx * 6.8)
+            + 0.022 * Math.cos(nx * 14.0 - ny * 11.5 + nz * 12.2);
+          // Carve real sunken craters with raised ejecta rims
+          for (let ci = 0; ci < craters.length; ci++) {
+            const c = craters[ci];
+            const dot = nx * c.x + ny * c.y + nz * c.z;
+            const angDist = Math.acos(Math.max(-1, Math.min(1, dot)));
+            if (angDist < c.rad * 1.35) {
+              const t = angDist / c.rad;
+              if (t < 1.0) {
+                disp -= c.depth * Math.pow(1 - t * t, 1.35);
+              } else {
+                const rt = (t - 1.0) / 0.35;
+                disp += c.rim * Math.sin((1 - rt) * Math.PI);
+              }
+            }
+          }
+          // Slightly elongated asteroid proportions
+          pos.setXYZ(vi, nx * disp * 1.32, ny * disp * 0.86, nz * disp * 0.96);
+        }
+        astGeo.computeVertexNormals();
+
+        const astTex = sharedRockTex;
+        const astMat = new THREE.MeshStandardMaterial({
+          map: astTex.map,
+          bumpMap: astTex.bumpMap,
+          bumpScale: 0.24,
+          roughness: 0.94,
+          metalness: 0.12,
+          color: 0xd9c7b0
+        });
         const astMesh = new THREE.InstancedMesh(astGeo, astMat, allGiantAsteroids.length);
         allGiantAsteroids.forEach((a, i) => {
           beltDummy.position.set(a.x, a.y, a.z);
-          beltDummy.rotation.set(a.rx, a.ry, 0);
-          beltDummy.scale.set(a.r * 1.12, a.r * 0.78, a.r * 0.95);
+          beltDummy.rotation.set(a.rx, a.ry, (i * 1.17) % 6.28);
+          beltDummy.scale.set(a.r * 1.06, a.r * 0.94, a.r * 1.0);
           beltDummy.updateMatrix();
           astMesh.setMatrixAt(i, beltDummy.matrix);
         });
@@ -4964,6 +5303,7 @@
         scene.add(astMesh);
       }
 
+      window.__igTunnelTexs = [];
       // Hyperspace bridge tunnels connecting neighboring solar systems (debris-belt gate to gate)
       const bridgeEdges = new Set();
       const bridgeAdj = {};
@@ -4972,24 +5312,64 @@
       for (let g = 1; g <= GALAXY_COUNT; g++) {
         gOffsets.push({ g, off: getGalaxyOffset(g) });
       }
-      const tunnelMat = new THREE.MeshBasicMaterial({
-        color: 0x38bdf8,
-        transparent: true,
-        opacity: 0.14,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending
-      });
+      // Procedural glowing wormhole grid texture (latitude rings + longitude rails, animated flow)
+      const mkTunnelGridTex = (strokeHex, glowHex) => {
+        const S = 256;
+        const c = document.createElement('canvas'); c.width = S; c.height = S;
+        const ctx = c.getContext('2d');
+        ctx.clearRect(0, 0, S, S);
+        // Very subtle dark cosmic haze inside the grid cells
+        ctx.fillStyle = 'rgba(10, 20, 52, 0.14)';
+        ctx.fillRect(0, 0, S, S);
+        ctx.lineCap = 'round';
+        const step = S / 4; // 4x4 repeating glowing mesh
+        const drawGrid = (lw, alpha, col) => {
+          ctx.strokeStyle = col;
+          ctx.globalAlpha = alpha;
+          ctx.lineWidth = lw;
+          for (let i = 0; i <= 4; i++) {
+            const p = i * step;
+            ctx.beginPath(); ctx.moveTo(p, 0); ctx.lineTo(p, S); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(0, p); ctx.lineTo(S, p); ctx.stroke();
+          }
+        };
+        // Soft outer bloom + crisp glowing core lines
+        drawGrid(10, 0.24, glowHex);
+        drawGrid(4.2, 0.55, strokeHex);
+        drawGrid(1.8, 0.95, '#e0f2fe');
+        // Glowing intersection nodes
+        ctx.globalAlpha = 0.85;
+        ctx.fillStyle = '#ffffff';
+        for (let ix = 0; ix <= 4; ix++) {
+          for (let iy = 0; iy <= 4; iy++) {
+            ctx.beginPath();
+            ctx.arc(ix * step, iy * step, 2.8, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+        ctx.globalAlpha = 1;
+        const tex = new THREE.CanvasTexture(c);
+        tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+        return tex;
+      };
+      const tunnelPalettes = [
+        { stroke: '#3b82f6', glow: '#2563eb', hex: 0x3b82f6, wire: 0x93c5fd },
+        { stroke: '#22d3ee', glow: '#0284c7', hex: 0x38bdf8, wire: 0xbae6fd },
+        { stroke: '#6366f1', glow: '#4f46e5', hex: 0x6366f1, wire: 0xa5b4fc },
+        { stroke: '#60a5fa', glow: '#1d4ed8', hex: 0x60a5fa, wire: 0xdbeafe },
+        { stroke: '#818cf8', glow: '#7c3aed', hex: 0x818cf8, wire: 0xc4b5fd }
+      ];
+      const tunnelGridTexs = tunnelPalettes.map(p => mkTunnelGridTex(p.stroke, p.glow));
       const railMat = new THREE.LineBasicMaterial({
-        color: 0x7dd3fc,
+        color: 0x93c5fd,
         transparent: true,
-        opacity: 0.45
+        opacity: 0.22
       });
-      const collarGeo = new THREE.TorusGeometry(4.4, 0.42, 6, 18);
+      const collarGeo = new THREE.TorusGeometry(4.9, 0.34, 6, 20);
       const collarMat = new THREE.MeshBasicMaterial({
-        color: 0x67e8f9,
+        color: 0x93c5fd,
         transparent: true,
-        opacity: 0.52,
+        opacity: 0.56,
         blending: THREE.AdditiveBlending
       });
       const collarMatrices = [];
@@ -5038,9 +5418,39 @@
           const ctrl2 = p1.clone().lerp(p2, 0.67).addScaledVector(perp, (isSBend ? -side : side) * bendAmp * (isSBend ? 0.9 : 0.85));
           const curve = new THREE.CatmullRomCurve3([p1, ctrl1, ctrl2, p2]);
 
-          // Semi-transparent curved energy tube (bridge tunnel)
-          const tube = new THREE.Mesh(new THREE.TubeGeometry(curve, 24, 3.8, 10, false), tunnelMat);
+          // Wormhole glowing grid tunnel (layered glowing grid texture + crisp wireframe mesh)
+          const palIdx = Math.floor(brRnd() * tunnelPalettes.length);
+          const pal = tunnelPalettes[palIdx];
+          const tTex = tunnelGridTexs[palIdx].clone();
+          tTex.needsUpdate = true;
+          tTex.wrapS = tTex.wrapT = THREE.RepeatWrapping;
+          tTex.repeat.set(Math.max(4, Math.round(len / 28)), 3);
+          const gridTubeGeo = new THREE.TubeGeometry(curve, Math.max(22, Math.round(len / 8)), 4.6, 14, false);
+          const gridTubeMat = new THREE.MeshBasicMaterial({
+            map: tTex,
+            color: pal.hex,
+            transparent: true,
+            opacity: 0.82,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+            blending: THREE.AdditiveBlending
+          });
+          const tube = new THREE.Mesh(gridTubeGeo, gridTubeMat);
           scene.add(tube);
+          // Crisp delicate wireframe overlay for sharp cosmic mesh lines
+          const wireMat = new THREE.MeshBasicMaterial({
+            color: pal.wire,
+            wireframe: true,
+            transparent: true,
+            opacity: 0.16,
+            depthWrite: false,
+            blending: THREE.AdditiveBlending
+          });
+          const wireTube = new THREE.Mesh(gridTubeGeo, wireMat);
+          scene.add(wireTube);
+          // Register texture for subtle animated energy flow along the tunnel
+          if (!window.__igTunnelTexs) window.__igTunnelTexs = [];
+          window.__igTunnelTexs.push(tTex);
 
           // Glowing central curved hyper-rail line
           const tunnelPts = curve.getPoints(20);
@@ -5078,18 +5488,7 @@
       labelsEl.innerHTML = '';
       for (let g = 1; g <= GALAXY_COUNT; g++) {
         const off = getGalaxyOffset(g);
-        const ringGeo = new THREE.RingGeometry(148, 152.4, 64);
-        const ringMat = new THREE.MeshBasicMaterial({
-          color: g === 1 ? 0x55ee22 : 0x6366f1,
-          side: THREE.DoubleSide,
-          transparent: true,
-          opacity: g === 1 ? 0.34 : 0.22
-        });
-        const ring = new THREE.Mesh(ringGeo, ringMat);
-        ring.rotation.x = Math.PI / 2;
-        ring.scale.set(1.12, 0.92, 1);
-        ring.position.set(off.x, off.y, off.z);
-        scene.add(ring);
+        // Flat boundary ring removed (green line on g===1 and outer ring on others) — debris belt rocks mark the border cleanly.
 
         // Soft galaxy name badge above each island
         const gLbl = document.createElement('button');
@@ -5137,14 +5536,19 @@
           roughness: tierId === 'mine' ? 0.55 : (tierId === 'neutral' ? 0.88 : 0.72),
           metalness: 0.1
         });
-        const imesh = new THREE.InstancedMesh(sharedSphereGeo, mat, list.length);
+        const finalMat = (tierId === 'blackhole')
+          ? new THREE.MeshBasicMaterial({ color: 0x010103 })
+          : mat;
+        const imesh = new THREE.InstancedMesh(sharedSphereGeo, finalMat, list.length);
         imesh.userData = { tierId, nodes: list };
 
         list.forEach((n, idx) => {
           const wp = getWorldPos(n);
           const isTerra = n.id === 'terra-1';
           const baseRad = isTerra ? 3.8 : (n.isMine ? (n.isCapital ? 3.1 : 1.0 + n.level * 0.14) : (1.15 + n.level * 0.22));
-          const radius = (n.isBonus || n.isBlackHole) ? baseRad * 2.0 : baseRad;
+          const radius = n.isBlackHole
+            ? baseRad * 2.0 * 3.0 // 3x larger dramatic black hole event horizon
+            : (n.isBonus ? baseRad * 2.0 : baseRad);
           dummy.position.set(wp.x, wp.y, wp.z);
           dummy.rotation.set(0, idx * 0.7, 0);
           dummy.scale.setScalar(radius);
@@ -5155,6 +5559,142 @@
         scene.add(imesh);
         pickMeshes.push(imesh);
       });
+
+      // Variant 4 ("Abyssal Fire"): Turbulent crimson-and-ember black hole accretion disks, photon rings & orbiting debris shards
+      window.__igBlackHoleObjs = [];
+      const bhNodes = allNodes.filter(n => n.isBlackHole);
+      if (bhNodes.length > 0) {
+        const mkBhDiskTex = () => {
+          const S = 512;
+          const c = document.createElement('canvas'); c.width = S; c.height = S;
+          const ctx = c.getContext('2d');
+          ctx.clearRect(0, 0, S, S);
+          const cx = S / 2, cy = S / 2;
+          const rng = seededRand(40491);
+
+          // Soft fiery crimson outer glow
+          const outer = ctx.createRadialGradient(cx, cy, S * 0.14, cx, cy, S * 0.5);
+          outer.addColorStop(0.0, 'rgba(255, 220, 140, 0.95)');
+          outer.addColorStop(0.18, 'rgba(255, 115, 24, 0.85)');
+          outer.addColorStop(0.42, 'rgba(210, 42, 16, 0.55)');
+          outer.addColorStop(0.72, 'rgba(110, 14, 8, 0.22)');
+          outer.addColorStop(1.0, 'rgba(0, 0, 0, 0)');
+          ctx.fillStyle = outer;
+          ctx.fillRect(0, 0, S, S);
+
+          // Turbulent swirling plasma arms pulling inward
+          ctx.lineCap = 'round';
+          for (let arm = 0; arm < 16; arm++) {
+            const baseA = (arm / 16) * Math.PI * 2 + rng() * 0.25;
+            const bright = arm % 2 === 0;
+            ctx.strokeStyle = bright ? 'rgba(255, 175, 65, 0.52)' : 'rgba(230, 58, 22, 0.44)';
+            ctx.lineWidth = bright ? (4 + rng() * 8) : (6 + rng() * 12);
+            ctx.beginPath();
+            for (let t = 0; t <= 42; t++) {
+              const u = t / 42;
+              const r = S * (0.14 + u * 0.34);
+              const ang = baseA + u * 2.6 + Math.sin(u * 9 + arm) * 0.08;
+              const x = cx + Math.cos(ang) * r;
+              const y = cy + Math.sin(ang) * r;
+              if (t === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+            }
+            ctx.stroke();
+          }
+
+          // Fine blazing ember streaks
+          for (let i = 0; i < 140; i++) {
+            const r = S * (0.15 + rng() * 0.31);
+            const a = rng() * Math.PI * 2;
+            const len = 0.12 + rng() * 0.26;
+            ctx.strokeStyle = rng() > 0.4 ? 'rgba(255, 225, 150, 0.58)' : 'rgba(255, 88, 28, 0.45)';
+            ctx.lineWidth = 1.2 + rng() * 2.2;
+            ctx.beginPath();
+            ctx.arc(cx, cy, r, a, a + len);
+            ctx.stroke();
+          }
+
+          // Punch pure transparent center so the pitch-black event horizon stays razor crisp
+          ctx.globalCompositeOperation = 'destination-out';
+          const hole = ctx.createRadialGradient(cx, cy, S * 0.10, cx, cy, S * 0.165);
+          hole.addColorStop(0.0, 'rgba(0,0,0,1)');
+          hole.addColorStop(0.75, 'rgba(0,0,0,0.95)');
+          hole.addColorStop(1.0, 'rgba(0,0,0,0)');
+          ctx.fillStyle = hole;
+          ctx.beginPath();
+          ctx.arc(cx, cy, S * 0.165, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.globalCompositeOperation = 'source-over';
+
+          return new THREE.CanvasTexture(c);
+        };
+        const bhDiskTex = mkBhDiskTex();
+        const bhShardGeo = new THREE.DodecahedronGeometry(1, 0);
+        const bhShardMat = new THREE.MeshStandardMaterial({ color: 0x3b2a26, roughness: 0.92, metalness: 0.18, emissive: 0x451208, emissiveIntensity: 0.35 });
+
+        bhNodes.forEach((n, bi) => {
+          const wp = getWorldPos(n);
+          const baseRad = 1.15 + n.level * 0.22;
+          const r = baseRad * 2.0 * 3.0; // matches 3x core sphere
+          const bhGroup = new THREE.Group();
+          bhGroup.position.set(wp.x, wp.y, wp.z);
+          bhGroup.rotation.set(0.32, bi * 0.9, -0.22); // dramatic tilt
+
+          // Razor-bright inner photon ring hugging the black event horizon
+          const photonRing = new THREE.Mesh(
+            new THREE.TorusGeometry(r * 1.04, r * 0.045, 10, 48),
+            new THREE.MeshBasicMaterial({ color: 0xffb347, transparent: true, opacity: 0.95, blending: THREE.AdditiveBlending })
+          );
+          photonRing.rotation.x = Math.PI / 2;
+          bhGroup.add(photonRing);
+
+          // Main swirling crimson-orange accretion disk
+          const disk = new THREE.Mesh(
+            new THREE.PlaneGeometry(r * 4.8, r * 4.8),
+            new THREE.MeshBasicMaterial({
+              map: bhDiskTex,
+              transparent: true,
+              opacity: 0.96,
+              side: THREE.DoubleSide,
+              depthWrite: false,
+              blending: THREE.AdditiveBlending
+            })
+          );
+          disk.rotation.x = -Math.PI / 2;
+          bhGroup.add(disk);
+
+          // Second softer perpendicular glow ring for volumetric Interstellar-like rim
+          const haloRing = new THREE.Mesh(
+            new THREE.RingGeometry(r * 1.02, r * 1.48, 48),
+            new THREE.MeshBasicMaterial({
+              color: 0xff5e1a,
+              side: THREE.DoubleSide,
+              transparent: true,
+              opacity: 0.42,
+              depthWrite: false,
+              blending: THREE.AdditiveBlending
+            })
+          );
+          bhGroup.add(haloRing);
+
+          // Orbiting dark rocky debris shards trapped in the accretion swirl
+          const shardPivot = new THREE.Group();
+          const srng = seededRand(8123 + bi * 31);
+          for (let si = 0; si < 12; si++) {
+            const ang = (si / 12) * Math.PI * 2 + srng() * 0.3;
+            const dist = r * (1.35 + srng() * 0.95);
+            const shard = new THREE.Mesh(bhShardGeo, bhShardMat);
+            const sc = r * (0.045 + srng() * 0.075);
+            shard.scale.set(sc * 1.3, sc * 0.75, sc);
+            shard.position.set(Math.cos(ang) * dist, (srng() - 0.5) * r * 0.25, Math.sin(ang) * dist);
+            shard.rotation.set(srng() * 3, srng() * 3, srng() * 3);
+            shardPivot.add(shard);
+          }
+          bhGroup.add(shardPivot);
+
+          scene.add(bhGroup);
+          window.__igBlackHoleObjs.push({ disk, shardPivot, haloRing, photonRing });
+        });
+      }
 
       // Golden protective rings around ALL capital planets (protected!) + selection highlight
       // Translucent shield bubble around all player planets when Planetary Shield is active
@@ -5192,19 +5732,67 @@
 
       const capRingGeo = new THREE.RingGeometry(1.38, 1.72, 32);
       const capRingMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24, side: THREE.DoubleSide, transparent: true, opacity: 0.85 });
+      const myCapHaloObjects = [];
       allNodes.forEach(n => {
         if (!n.isCapital && n.id !== selectedGalaxyPlanetId) return;
         const wp = getWorldPos(n);
         const radius = n.id === 'terra-1' ? 3.8 : (n.isMine ? (n.isCapital ? 3.1 : 1.0 + n.level * 0.14) : (1.15 + n.level * 0.22));
         const st = getThreatStyle(n);
-        const mat = n.id === selectedGalaxyPlanetId
-          ? new THREE.MeshBasicMaterial({ color: st.glow, side: THREE.DoubleSide, transparent: true, opacity: 0.95 })
-          : capRingMat;
+        const isMyCap = Boolean(n.isMine && n.isCapital);
+        const mat = isMyCap
+          ? new THREE.MeshBasicMaterial({ color: 0x52e31d, side: THREE.DoubleSide, transparent: true, opacity: 0.98 })
+          : (n.id === selectedGalaxyPlanetId
+            ? new THREE.MeshBasicMaterial({ color: st.glow, side: THREE.DoubleSide, transparent: true, opacity: 0.95 })
+            : capRingMat);
         const halo = new THREE.Mesh(capRingGeo, mat);
         halo.position.set(wp.x, wp.y, wp.z);
         halo.rotation.x = Math.PI / 2.4;
-        halo.scale.setScalar(radius);
+        halo.scale.setScalar(isMyCap ? radius * 1.25 : radius);
         scene.add(halo);
+        if (isMyCap) {
+          // Outer pulsing lawn-green ring
+          const outerRing = new THREE.Mesh(
+            new THREE.RingGeometry(1.85, 2.15, 48),
+            new THREE.MeshBasicMaterial({ color: 0x9dff3b, side: THREE.DoubleSide, transparent: true, opacity: 0.72 })
+          );
+          outerRing.position.set(wp.x, wp.y, wp.z);
+          outerRing.rotation.x = Math.PI / 2.4;
+          outerRing.scale.setScalar(radius * 1.15);
+          scene.add(outerRing);
+          // Soft green radial glow aura sprite
+          const gCanvas = document.createElement('canvas');
+          gCanvas.width = 128; gCanvas.height = 128;
+          const gCtx = gCanvas.getContext('2d');
+          const grad = gCtx.createRadialGradient(64, 64, 8, 64, 64, 62);
+          grad.addColorStop(0, 'rgba(124,252,0,0.65)');
+          grad.addColorStop(0.45, 'rgba(82,227,29,0.28)');
+          grad.addColorStop(1, 'rgba(50,205,50,0)');
+          gCtx.fillStyle = grad;
+          gCtx.fillRect(0, 0, 128, 128);
+          const auraMat = new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(gCanvas), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
+          const aura = new THREE.Sprite(auraMat);
+          aura.position.set(wp.x, wp.y, wp.z);
+          aura.scale.set(radius * 6.5, radius * 6.5, 1);
+          scene.add(aura);
+          // Prominent floating crown sprite right above the player's capital
+          const cCanvas = document.createElement('canvas');
+          cCanvas.width = 128; cCanvas.height = 128;
+          const cCtx = cCanvas.getContext('2d');
+          cCtx.font = '88px serif';
+          cCtx.textAlign = 'center';
+          cCtx.textBaseline = 'middle';
+          cCtx.shadowColor = 'rgba(124,252,0,0.9)';
+          cCtx.shadowBlur = 14;
+          cCtx.fillText('👑', 64, 68);
+          const crownMat = new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(cCanvas), transparent: true, depthTest: false });
+          const crown = new THREE.Sprite(crownMat);
+          const crownBaseY = wp.y + radius * 1.9 + 2.8;
+          crown.position.set(wp.x, crownBaseY, wp.z);
+          crown.scale.set(7.5, 7.5, 1);
+          crown.renderOrder = 25;
+          scene.add(crown);
+          myCapHaloObjects.push({ outerRing, crown, crownBaseY, baseScale: radius * 1.15 });
+        }
       });
 
       // Floating labels for: player owned planets, selected planet, active flight targets, and capitals
@@ -5221,11 +5809,18 @@
         const radius = n.id === 'terra-1' ? 3.8 : (n.isMine ? 2.1 + n.level * 0.25 : (1.15 + n.level * 0.25));
         const st = getThreatStyle(n);
         const isSel = n.id === selectedGalaxyPlanetId;
+        const isMyCap = Boolean(n.isMine && n.isCapital);
         const lbl = document.createElement('button');
         lbl.type = 'button';
+        if (isMyCap) lbl.dataset.myCapital = '1';
         lbl.className = `pointer-events-auto absolute -translate-x-1/2 -translate-y-full px-1.5 py-0.5 rounded-md text-[10px] font-bold whitespace-nowrap border transition ${
-          isSel ? 'bg-white text-space-950 border-white shadow-lg z-20' : st.lbl + (n.isMine ? ' z-10' : '')
+          isSel
+            ? 'bg-white text-space-950 border-white shadow-lg z-20'
+            : (isMyCap
+              ? 'bg-lime-950/90 text-lime-200 border-lime-400 shadow-[0_0_12px_rgba(82,227,29,0.7)] z-20'
+              : st.lbl + (n.isMine ? ' z-10' : ''))
         }`;
+        lbl.setAttribute('data-no-i18n', '1');
         lbl.textContent = `${n.isCapital ? '👑 ' : ''}${n.name} · ${n.level}`;
         lbl.addEventListener('click', (ev) => {
           ev.stopPropagation();
@@ -5237,42 +5832,222 @@
 
       // Static targeting line removed: flight arcs only exist while a ship is actively flying!
 
-      // Helper: build a compact 3D starship oriented along +Z (so lookAt points the nose forward!)
-      const shipBodyGeo = new THREE.ConeGeometry(0.65, 2.8, 6);
-      shipBodyGeo.rotateX(Math.PI / 2); // align nose cone tip to +Z
-      const shipWingGeo = new THREE.BoxGeometry(2.4, 0.14, 0.9);
-      const shipFlameGeo = new THREE.ConeGeometry(0.38, 1.5, 6);
-      shipFlameGeo.rotateX(-Math.PI / 2); // point tail flame toward -Z
+      // Helpers: 4 distinct 3D starship silhouettes oriented along +Z (nose forward for lookAt!)
+      const shipFlameGeo = new THREE.ConeGeometry(0.28, 1.45, 7);
+      shipFlameGeo.rotateX(-Math.PI / 2); // tail flame toward -Z
+
+      // Shared helper for flat extruded wing/hull shapes lying in XZ plane, nose pointing +Z
+      const makeShipExtrude = (shape, depth, color, emissive = 0x000000, metal = 0.65, rough = 0.28) => {
+        const geo = new THREE.ExtrudeGeometry(shape, { depth, bevelEnabled: true, bevelThickness: 0.04, bevelSize: 0.04, bevelSegments: 1 });
+        geo.rotateX(Math.PI / 2); // shape XY -> XZ, +Y maps to +Z? Wait: after +PI/2 around X, +Y -> +Z, Z -> -Y
+        geo.translate(0, depth * 0.5, 0);
+        return new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color, emissive, emissiveIntensity: emissive ? 0.38 : 0.12, metalness: metal, roughness: rough }));
+      };
 
       function createSpaceshipMesh(flType) {
         const group = new THREE.Group();
-        const isTransfer = flType === 'transfer';
-        const isReturn = flType === 'return';
-        const hullColor = isTransfer ? 0x10b981 : (isReturn ? 0x38bdf8 : 0xe2e8f0);
-        const wingColor = isTransfer ? 0x059669 : (isReturn ? 0x0284c7 : 0xf43f5e);
-        const flameColor = isTransfer ? 0x6ee7b7 : (isReturn ? 0x67e8f9 : 0xfbbf24);
+        const flameGroup = new THREE.Group();
+        const isScout = flType === 'scout' || flType === 'bot_scout';
+        const isAlly = flType === 'defend' || flType === 'ally_help' || flType === 'reinforce' || flType === 'help';
+        const isMine = flType === 'transfer' || flType === 'return';
 
-        const hull = new THREE.Mesh(
-          shipBodyGeo,
-          new THREE.MeshStandardMaterial({ color: hullColor, emissive: hullColor, emissiveIntensity: 0.35, metalness: 0.6, roughness: 0.25 })
-        );
-        group.add(hull);
+        if (isScout) {
+          // Variant 1: White-and-gold needle interceptor with swept wings & twin cyan thrusters
+          const bodyShape = new THREE.Shape();
+          bodyShape.moveTo(0, 1.9);
+          bodyShape.lineTo(0.42, 0.2);
+          bodyShape.lineTo(0.55, -1.2);
+          bodyShape.lineTo(-0.55, -1.2);
+          bodyShape.lineTo(-0.42, 0.2);
+          bodyShape.closePath();
+          group.add(makeShipExtrude(bodyShape, 0.38, 0xf1f5f9, 0x334155, 0.6, 0.25));
 
-        const wings = new THREE.Mesh(
-          shipWingGeo,
-          new THREE.MeshStandardMaterial({ color: wingColor, emissive: wingColor, emissiveIntensity: 0.4, metalness: 0.45, roughness: 0.35 })
-        );
-        wings.position.set(0, 0, -0.55);
-        group.add(wings);
+          const wingShape = new THREE.Shape();
+          wingShape.moveTo(0, 0.25);
+          wingShape.lineTo(1.85, -0.75);
+          wingShape.lineTo(1.6, -1.15);
+          wingShape.lineTo(0.45, -0.65);
+          wingShape.lineTo(-0.45, -0.65);
+          wingShape.lineTo(-1.6, -1.15);
+          wingShape.lineTo(-1.85, -0.75);
+          wingShape.closePath();
+          group.add(makeShipExtrude(wingShape, 0.12, 0xfbbf24, 0x78350f, 0.72, 0.26));
 
-        const flame = new THREE.Mesh(
-          shipFlameGeo,
-          new THREE.MeshBasicMaterial({ color: flameColor, transparent: true, opacity: 0.92 })
-        );
-        flame.position.set(0, 0, -1.95);
-        group.add(flame);
+          // Gold needle nose cone
+          const nose = new THREE.Mesh(
+            new THREE.ConeGeometry(0.24, 0.85, 6).rotateX(Math.PI / 2),
+            new THREE.MeshStandardMaterial({ color: 0xfbbf24, metalness: 0.8, roughness: 0.2 })
+          );
+          nose.position.set(0, 0.05, 1.95);
+          group.add(nose);
 
-        group.userData.flame = flame;
+          // Canopy
+          const canopy = new THREE.Mesh(
+            new THREE.SphereGeometry(0.26, 8, 6),
+            new THREE.MeshStandardMaterial({ color: 0x38bdf8, emissive: 0x0284c7, emissiveIntensity: 0.6, metalness: 0.9, roughness: 0.1 })
+          );
+          canopy.scale.set(0.85, 0.55, 1.9);
+          canopy.position.set(0, 0.24, 0.35);
+          group.add(canopy);
+
+          // Twin tail fins
+          const finMat = new THREE.MeshStandardMaterial({ color: 0xf1f5f9, metalness: 0.6, roughness: 0.25 });
+          [-0.45, 0.45].forEach(x => {
+            const fin = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.48, 0.65), finMat);
+            fin.position.set(x, 0.32, -0.95);
+            group.add(fin);
+          });
+
+          // Twin cyan ion flames
+          const fMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.95 });
+          [-0.3, 0.3].forEach(x => {
+            const f = new THREE.Mesh(shipFlameGeo, fMat);
+            f.position.set(x, 0.02, -1.85);
+            flameGroup.add(f);
+          });
+        } else if (isAlly) {
+          // Variant 4 (PURPLE): Crescent-wing starfighter with glowing energy ring thruster
+          const core = new THREE.Mesh(
+            new THREE.SphereGeometry(0.56, 10, 8),
+            new THREE.MeshStandardMaterial({ color: 0x9333ea, emissive: 0x581c87, emissiveIntensity: 0.45, metalness: 0.65, roughness: 0.22 })
+          );
+          core.scale.set(0.95, 0.55, 2.0);
+          group.add(core);
+
+          // Swept crescent wings curving forward
+          const cresShape = new THREE.Shape();
+          cresShape.moveTo(0, -0.95);
+          cresShape.quadraticCurveTo(1.75, -0.85, 1.85, 0.55);
+          cresShape.quadraticCurveTo(1.45, 1.45, 0.95, 1.55);
+          cresShape.quadraticCurveTo(1.25, 0.65, 1.05, -0.15);
+          cresShape.quadraticCurveTo(0.65, -0.35, 0, -0.2);
+          cresShape.quadraticCurveTo(-0.65, -0.35, -1.05, -0.15);
+          cresShape.quadraticCurveTo(-1.25, 0.65, -0.95, 1.55);
+          cresShape.quadraticCurveTo(-1.45, 1.45, -1.85, 0.55);
+          cresShape.quadraticCurveTo(-1.75, -0.85, 0, -0.95);
+          group.add(makeShipExtrude(cresShape, 0.16, 0xa855f7, 0x6b21a8, 0.72, 0.22));
+
+          const canopy = new THREE.Mesh(
+            new THREE.SphereGeometry(0.28, 8, 6),
+            new THREE.MeshStandardMaterial({ color: 0xe9d5ff, emissive: 0x9333ea, emissiveIntensity: 0.7, metalness: 0.9, roughness: 0.1 })
+          );
+          canopy.scale.set(0.85, 0.6, 1.6);
+          canopy.position.set(0, 0.28, 0.2);
+          group.add(canopy);
+
+          // Iconic glowing purple energy ring thruster
+          const ring = new THREE.Mesh(
+            new THREE.TorusGeometry(0.46, 0.09, 8, 20),
+            new THREE.MeshBasicMaterial({ color: 0xd8b4fe })
+          );
+          ring.position.set(0, 0.04, -1.12);
+          group.add(ring);
+
+          const f = new THREE.Mesh(
+            new THREE.ConeGeometry(0.38, 1.75, 8).rotateX(-Math.PI / 2),
+            new THREE.MeshBasicMaterial({ color: 0xc084fc, transparent: true, opacity: 0.95 })
+          );
+          f.position.set(0, 0.04, -1.95);
+          flameGroup.add(f);
+        } else if (isMine) {
+          // Variant 5 (GREEN): Heavy obsidian-and-lime gunship corvette with twin side nacelles
+          const hull = new THREE.Mesh(
+            new THREE.BoxGeometry(1.05, 0.42, 2.35),
+            new THREE.MeshStandardMaterial({ color: 0x1e293b, emissive: 0x14532d, emissiveIntensity: 0.28, metalness: 0.6, roughness: 0.35 })
+          );
+          group.add(hull);
+
+          const armor = new THREE.Mesh(
+            new THREE.BoxGeometry(1.12, 0.14, 1.6),
+            new THREE.MeshStandardMaterial({ color: 0x4ade80, emissive: 0x15803d, emissiveIntensity: 0.45, metalness: 0.5, roughness: 0.28 })
+          );
+          armor.position.set(0, 0.22, -0.1);
+          group.add(armor);
+
+          const canopy = new THREE.Mesh(
+            new THREE.BoxGeometry(0.56, 0.24, 0.78),
+            new THREE.MeshStandardMaterial({ color: 0x86efac, emissive: 0x22c55e, emissiveIntensity: 0.55, metalness: 0.85, roughness: 0.15 })
+          );
+          canopy.position.set(0, 0.3, 0.55);
+          group.add(canopy);
+
+          // Twin heavy side engine nacelles + green trim + forward cannons
+          const nacMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.65, roughness: 0.3 });
+          const trimMat = new THREE.MeshStandardMaterial({ color: 0x52e31d, emissive: 0x32cd32, emissiveIntensity: 0.55 });
+          const fMat = new THREE.MeshBasicMaterial({ color: 0x84cc16, transparent: true, opacity: 0.95 });
+          [-1.08, 1.08].forEach(x => {
+            const bridge = new THREE.Mesh(new THREE.BoxGeometry(0.75, 0.16, 0.9), nacMat);
+            bridge.position.set(x * 0.65, 0, -0.25);
+            group.add(bridge);
+
+            const nac = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.48, 1.9), nacMat);
+            nac.position.set(x, 0.04, -0.35);
+            group.add(nac);
+
+            const strip = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.12, 1.55), trimMat);
+            strip.position.set(x, 0.26, -0.35);
+            group.add(strip);
+
+            const gun = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.75, 6).rotateX(Math.PI / 2), nacMat);
+            gun.position.set(x * 0.45, -0.02, 1.45);
+            group.add(gun);
+
+            const f = new THREE.Mesh(shipFlameGeo, fMat);
+            f.position.set(x, 0.04, -1.95);
+            flameGroup.add(f);
+          });
+        } else {
+          // Variant 2 (ATTACK / BOT_ATTACK): Crimson-and-dark-titanium delta stealth fighter
+          const deltaShape = new THREE.Shape();
+          deltaShape.moveTo(0, 1.85);
+          deltaShape.lineTo(0.68, 0.35);
+          deltaShape.lineTo(1.75, -0.95);
+          deltaShape.lineTo(0.85, -1.25);
+          deltaShape.lineTo(0.35, -0.95);
+          deltaShape.lineTo(-0.35, -0.95);
+          deltaShape.lineTo(-0.85, -1.25);
+          deltaShape.lineTo(-1.75, -0.95);
+          deltaShape.lineTo(-0.68, 0.35);
+          deltaShape.closePath();
+          group.add(makeShipExtrude(deltaShape, 0.24, 0xdc2626, 0x7f1d1d, 0.58, 0.32));
+
+          // Dark titanium center spine
+          const spine = new THREE.Mesh(
+            new THREE.BoxGeometry(0.62, 0.28, 1.95),
+            new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.7, roughness: 0.3 })
+          );
+          spine.position.set(0, 0.16, -0.15);
+          group.add(spine);
+
+          // Amber stealth canopy
+          const canopy = new THREE.Mesh(
+            new THREE.ConeGeometry(0.28, 1.05, 5).rotateX(Math.PI / 2),
+            new THREE.MeshStandardMaterial({ color: 0xf59e0b, emissive: 0xb45309, emissiveIntensity: 0.55, metalness: 0.85, roughness: 0.15 })
+          );
+          canopy.position.set(0, 0.3, 0.45);
+          group.add(canopy);
+
+          // Twin angled stealth tail fins
+          const finMat = new THREE.MeshStandardMaterial({ color: 0x991b1b, metalness: 0.55, roughness: 0.3 });
+          [-0.65, 0.65].forEach(x => {
+            const fin = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.42, 0.78), finMat);
+            fin.position.set(x, 0.28, -0.82);
+            fin.rotation.z = x > 0 ? -0.35 : 0.35;
+            group.add(fin);
+          });
+
+          // Twin amber-orange stealth exhaust plumes
+          const fMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.95 });
+          [-0.28, 0.28].forEach(x => {
+            const f = new THREE.Mesh(shipFlameGeo, fMat);
+            f.position.set(x, 0.04, -1.7);
+            flameGroup.add(f);
+          });
+        }
+
+        group.add(flameGroup);
+        group.scale.setScalar(1.22);
+        group.userData.flame = flameGroup;
         return group;
       }
 
@@ -5520,10 +6295,14 @@
 
       const resetBtn = document.getElementById('btn-g3d-reset');
       if (resetBtn) resetBtn.onclick = () => {
+        const cap = state.planets.find(p => p.isCapital) || state.planets[0];
+        const wp = cap ? getWorldPos(cap) : { x: 0, y: 0, z: 0 };
         orbit.targetTheta = 0;
         orbit.targetPhi = 0.72;
-        orbit.targetRadius = 165;
-        orbit.targetTx = 0; orbit.targetTy = 0; orbit.targetTz = 0;
+        orbit.targetRadius = 92;
+        orbit.targetTx = wp.x;
+        orbit.targetTy = wp.y;
+        orbit.targetTz = wp.z;
       };
       const modeBtn = document.getElementById('btn-g3d-mode');
       if (modeBtn) modeBtn.onclick = () => {
@@ -5621,6 +6400,28 @@
             }
           }
         }
+        if (window.__igBlackHoleObjs && window.__igBlackHoleObjs.length > 0) {
+          for (let bi = 0; bi < window.__igBlackHoleObjs.length; bi++) {
+            const bh = window.__igBlackHoleObjs[bi];
+            bh.disk.rotation.z -= 0.012;
+            bh.shardPivot.rotation.y += 0.008;
+            bh.haloRing.lookAt(camera.position);
+          }
+        }
+        if (window.__igTunnelTexs && window.__igTunnelTexs.length > 0) {
+          for (let ti = 0; ti < window.__igTunnelTexs.length; ti++) {
+            window.__igTunnelTexs[ti].offset.x -= 0.0045;
+          }
+        }
+        if (myCapHaloObjects.length > 0) {
+          const ct = performance.now() * 0.0022;
+          myCapHaloObjects.forEach(o => {
+            const p = 1 + Math.sin(ct * 1.4) * 0.14;
+            o.outerRing.scale.setScalar(o.baseScale * p);
+            o.outerRing.material.opacity = 0.48 + Math.sin(ct * 1.4) * 0.25;
+            o.crown.position.y = o.crownBaseY + Math.sin(ct * 1.6) * 0.9;
+          });
+        }
         // Planet labels with screen-space anti-overlap (zero text-on-text collisions)
         const placedBoxes = [];
         // Keep rocket timers in placedBoxes too so planet names never overlap flight timers
@@ -5645,7 +6446,7 @@
             lr.el.style.display = 'none';
             return;
           }
-          const isSel = lr.el.className.includes('z-20') || lr.el.className.includes('ring-');
+          const isSel = lr.el.className.includes('z-20') || lr.el.className.includes('ring-') || lr.el.dataset.myCapital === '1';
           const isCap = lr.el.textContent.includes('👑') || lr.el.textContent.includes('★');
           const prio = isSel ? 0 : (isCap ? 1 : 2);
           labelCandidates.push({ lr, sx, sy, prio });
@@ -5768,6 +6569,10 @@
           const t = btn.dataset.hudTab;
           if (!t) return;
           SoundFX.click();
+          if (t === 'fleet' && typeof openFleetPopupModal === 'function') {
+            openFleetPopupModal();
+            return;
+          }
           galaxyListDrawerOpen = false;
           galaxyAttackMode = false;
           currentTab = t;
@@ -7102,6 +7907,11 @@
         saveState();
       }
       ensureBonusPlanets();
+      if (!state._gift10kCrystalsGranted) {
+        state.crystals = Math.max(0, Number(state.crystals) || 0) + 10000;
+        state._gift10kCrystalsGranted = true;
+        saveState();
+      }
       ensureBlackHoles();
       processOfflineProgress();
       renderNav();
@@ -7503,7 +8313,7 @@
                 ${state.galaxyTargets.filter(t => t.isBonus).slice(0, 9).map(bp => `
                   <button type="button" data-focus-planet="${bp.id}" class="text-left rounded-xl bg-sky-950/50 border border-sky-400/35 hover:border-sky-300 p-2.5 text-xs transition">
                     <div class="flex justify-between font-bold text-sky-200">
-                      <span>${bp.name}</span>
+                      <span data-no-i18n>${bp.name}</span>
                       <span>+${bp.bonusValue}%</span>
                     </div>
                     <div class="text-[10px] text-slate-300 mt-0.5">${bp.system} • Исчезнет через ${fmtDuration(Math.max(0, (bp.bonusExpiresAt - Date.now()) / 1000))}</div>
