@@ -4,6 +4,10 @@ const { Server } = require('socket.io');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const zlib = require('zlib');
+
+// Ник без символов, из которых можно собрать HTML/скрипт
+const safeName = (v, max = 24) => String(v || '').replace(/[<>"'`&]/g, '').trim().slice(0, max);
 
 const PORT = process.env.PORT || 3000;
 const SAVE_FILE = path.join(__dirname, 'save.json');
@@ -125,13 +129,22 @@ if (fs.existsSync(SAVE_FILE)) {
 }
 world.wipeVersion = WIPE_VERSION;
 
-function saveWorld() {
+// Запись через временный файл: обрыв во время записи не повредит сохранение
+function saveWorldNow() {
+  clearTimeout(saveTimer);
+  saveTimer = null;
   try {
-    fs.writeFileSync(SAVE_FILE, JSON.stringify(world), 'utf8');
+    fs.writeFileSync(SAVE_FILE + '.tmp', JSON.stringify(world), 'utf8');
+    fs.renameSync(SAVE_FILE + '.tmp', SAVE_FILE);
   } catch (e) {
     console.error('Save failed:', e.message);
   }
 }
+let saveTimer = null;
+function saveWorld() {
+  if (!saveTimer) saveTimer = setTimeout(saveWorldNow, 3000);
+}
+['SIGINT', 'SIGTERM'].forEach(sig => process.on(sig, () => { saveWorldNow(); process.exit(0); }));
 
 function pushLog(text, type = 'info') {
   world.log.unshift({ id: crypto.randomUUID(), time: Date.now(), text, type });
@@ -285,6 +298,13 @@ app.get('/api/wipe-check', (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.json({ wipeVersion: WIPE_VERSION, players: Object.keys(world.players).length });
 });
+// Сжатая главная страница: в разы быстрее загрузка по мобильной сети
+const INDEX_GZ = zlib.gzipSync(fs.readFileSync(path.join(__dirname, 'public', 'index.html')), { level: 9 });
+app.get(['/', '/index.html'], (req, res, next) => {
+  if (!req.acceptsEncodings('gzip')) return next();
+  res.set({ 'Content-Type': 'text/html; charset=utf-8', 'Content-Encoding': 'gzip', 'Cache-Control': 'no-store, no-cache, must-revalidate', 'Vary': 'Accept-Encoding' });
+  res.end(INDEX_GZ);
+});
 app.use((req, res, next) => {
   if (req.path === '/' || req.path.endsWith('.html')) {
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
@@ -292,14 +312,20 @@ app.use((req, res, next) => {
   }
   next();
 });
+app.use('/img', express.static(path.join(__dirname, 'public', 'img'), { maxAge: '7d' }));
 app.use(express.static(path.join(__dirname, 'public')));
 app.use(express.json());
+const regHits = new Map();
+setInterval(() => regHits.clear(), 60000);
 app.post('/api/register', async (req, res) => {
+  const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress).split(',').pop().trim();
+  regHits.set(ip, (regHits.get(ip) || 0) + 1);
+  if (regHits.get(ip) > 5) return res.status(429).json({ ok: false });
   const { login, email, registeredAt } = req.body || {};
-  const cleanLogin = String(login || '').trim().slice(0, 32);
+  const cleanLogin = safeName(login, 32);
   const cleanEmail = String(email || '').trim().slice(0, 100);
   if (!cleanLogin || !cleanEmail) return res.status(400).json({ ok: false });
-  pushLog(`📝 Регистрация: ${cleanLogin} (${cleanEmail})`, 'info');
+  pushLog(`📝 Регистрация: ${cleanLogin}`, 'info'); // email в общий журнал не пишем
   // Add newly registered player to the live global leaderboard immediately
   const existingByName = Object.values(world.players).find(
     pl => String(pl.name || '').trim().toLowerCase() === cleanLogin.toLowerCase()
@@ -439,21 +465,8 @@ function publicSnapshot() {
   return {
     now: Date.now(),
     wipeVersion: WIPE_VERSION,
-    planets: world.planets.map(p => ({
-      id: p.id, name: p.name, x: p.x, y: p.y, level: p.level,
-      fleet: Math.floor(p.fleet), ownerId: p.ownerId, ownerType: p.ownerType,
-      ownerName: p.ownerId && world.players[p.ownerId] ? world.players[p.ownerId].name : (p.ownerType === 'pirate' ? 'Пираты' : 'Нейтральная'),
-      isCapital: p.isCapital,
-      underAttack: isPlanetUnderAttack(p.id),
-      upgradeCost: getUpgradeCost(p.level)
-    })),
-    flights: world.flights.map(f => ({
-      uid: f.uid, type: f.type, ownerId: f.ownerId, originId: f.originId,
-      targetId: f.targetId, ships: f.ships, arrivesAt: f.arrivesAt
-    })),
     leaderboard,
-    chat: world.chat.slice(0, 30),
-    log: world.log.slice(0, 20)
+    chat: world.chat.slice(0, 30)
   };
 }
 
@@ -462,10 +475,7 @@ function broadcastState() {
   for (const [sockId, sock] of io.sockets.sockets) {
     const pid = sock.data.playerId;
     const me = pid ? world.players[pid] : null;
-    // Hide rival-to-rival flights; only show own flights and attacks targeting own planets
-    const myPlanetIds = new Set(world.planets.filter(p => p.ownerId === pid).map(p => p.id));
-    const visibleFlights = snap.flights.filter(f => f.ownerId === pid || (f.type === 'attack' && myPlanetIds.has(f.targetId)));
-    sock.emit('state', { ...snap, flights: visibleFlights, me: me ? {
+    sock.emit('state', { ...snap, me: me ? {
       id: me.id, name: me.name, scrap: Math.floor(me.scrap), crystals: Math.floor(me.crystals || 0),
       level: me.level, xp: Math.floor(me.xp || 0), xpNeed: getXpForNextLevel(me.level),
       talentPoints: me.talentPoints || 0, talents: me.talents || {}
@@ -474,19 +484,19 @@ function broadcastState() {
 }
 
 io.on('connection', (socket) => {
-  socket.on('sync_stats', (payload) => {
-    if (!payload) return;
-    const cleanName = String(payload.name || '').trim().slice(0, 32);
-    if (!cleanName) return;
-    let pl = (socket.data && socket.data.playerId && world.players[socket.data.playerId]) || null;
-    if (!pl) {
-      pl = Object.values(world.players).find(x => String(x.name || '').trim().toLowerCase() === cleanName.toLowerCase()) || null;
+  // Некорректный пакет от клиента не должен ронять весь сервер
+  const on = (event, handler) => socket.on(event, (payload) => {
+    try {
+      handler(payload && typeof payload === 'object' ? payload : {});
+    } catch (e) {
+      console.error(`socket "${event}" error:`, e.message);
     }
-    if (!pl) {
-      const id = 'sync_' + crypto.randomBytes(6).toString('hex');
-      pl = { id, name: cleanName, level: 1, scrap: 0, scrapSpent: 0, wins: 0, createdAt: Number(payload.createdAt) || Date.now() };
-      world.players[id] = pl;
-    }
+  });
+  on('sync_stats', (payload) => {
+    // Обновлять можно только свою запись (после join), а не чужую по совпадению ника
+    const pl = world.players[socket.data.playerId];
+    const cleanName = safeName(payload.name, 32);
+    if (!pl || !cleanName) return;
     pl.name = cleanName;
     pl.syncedStats = {
       level: Math.max(1, Math.floor(Number(payload.level) || 1)),
@@ -498,14 +508,17 @@ io.on('connection', (socket) => {
     };
     pl.level = pl.syncedStats.level;
     pl.wins = pl.syncedStats.wins;
-    if (socket.data) socket.data.playerId = pl.id;
     saveWorld();
-    broadcastState();
   });
-  socket.on('join', ({ name, token, createdAt }) => {
-    const cleanName = String(name || '').trim().slice(0, 24);
+  on('join', ({ name, token, createdAt }) => {
+    const cleanName = safeName(name);
     if (!cleanName) return socket.emit('err', 'Введите никнейм.');
-    let player = token && world.players[token] ? world.players[token] : null;
+    // Вход по секретному токену. id виден всем в рейтинге и паролем быть не может;
+    // старые записи без секрета принимаются по id один раз и сразу получают секрет.
+    let player = token
+      ? Object.values(world.players).find(p => p.secret === token)
+        || (world.players[token] && !world.players[token].secret ? world.players[token] : null)
+      : null;
     if (!player) {
       const id = crypto.randomUUID();
       const neutral = world.planets.filter(p => p.ownerType === 'neutral' && !p.isCapital);
@@ -530,12 +543,17 @@ io.on('connection', (socket) => {
       if (!player.createdAt && createdAt) player.createdAt = Number(createdAt) || Date.now();
       if (!player.createdAt) player.createdAt = Date.now();
     }
+    player.talents = player.talents || {};
+    if (!player.secret) {
+      player.secret = crypto.randomUUID();
+      saveWorld();
+    }
     socket.data.playerId = player.id;
-    socket.emit('joined', { token: player.id, name: player.name });
+    socket.emit('joined', { token: player.secret, id: player.id, name: player.name });
     broadcastState();
   });
 
-  socket.on('upgrade', ({ planetId }) => {
+  on('upgrade', ({ planetId }) => {
     const pid = socket.data.playerId;
     const pl = world.players[pid];
     const p = world.planets.find(x => x.id === planetId && x.ownerId === pid);
@@ -549,7 +567,7 @@ io.on('connection', (socket) => {
     broadcastState();
   });
 
-  socket.on('dispatch', ({ originId, targetId, pct }) => {
+  on('dispatch', ({ originId, targetId, pct }) => {
     const pid = socket.data.playerId;
     const pl = world.players[pid];
     const origin = world.planets.find(x => x.id === originId && x.ownerId === pid);
@@ -580,7 +598,7 @@ io.on('connection', (socket) => {
     broadcastState();
   });
 
-  socket.on('talent', ({ id }) => {
+  on('talent', ({ id }) => {
     const pl = world.players[socket.data.playerId];
     if (!pl || (pl.talentPoints || 0) < 1) return;
     const allowed = ['attack', 'defense', 'production', 'speed', 'lootAttack', 'lootDefense'];
@@ -590,10 +608,13 @@ io.on('connection', (socket) => {
     broadcastState();
   });
 
-  socket.on('chat', ({ text }) => {
+  on('chat', ({ text }) => {
     const pl = world.players[socket.data.playerId];
     const clean = String(text || '').trim().slice(0, 180);
     if (!pl || !clean) return;
+    const now = Date.now();
+    if (now - (socket.data.lastChat || 0) < 800) return;
+    socket.data.lastChat = now;
     world.chat.unshift({ time: Date.now(), playerId: pl.id, name: pl.name, text: clean });
     if (world.chat.length > 30) world.chat.length = 30;
     broadcastState();
