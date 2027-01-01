@@ -968,7 +968,8 @@
     function generateGalaxyTargets() {
       let all = [];
       for (let g = 1; g <= GALAXY_COUNT; g++) {
-        all = all.concat(generateSingleGalaxyTargets(g, g === 1 ? GALAXY_ISLAND_COUNT : 100));
+        const cnt = 90 + Math.floor(Math.random() * 31); // 90..120 neutral planets per solar system
+        all = all.concat(generateSingleGalaxyTargets(g, g === 1 ? Math.max(cnt, GALAXY_ISLAND_COUNT) : cnt));
       }
       return all;
     }
@@ -1121,28 +1122,82 @@
       'Убежище Чёрной Метки', 'Форт Контрабандистов', 'Пристань Абордажа', 'Логово Мародёров',
       'Застава Разбойников', 'Орбита Грабителей'
     ];
-    function spawnPirates(targetCount = 20) {
-      const existingPirates = state.galaxyTargets.filter(t => t.owner === 'pirate').length;
-      let need = targetCount - existingPirates;
-      if (need <= 0) return 0;
-      const candidates = state.galaxyTargets.filter(t => t.owner === 'neutral' && !t.isCapital);
-      if (candidates.length === 0) return 0;
+    function spawnPirates() {
+      const gCount = typeof GALAXY_COUNT !== 'undefined' ? GALAXY_COUNT : 30;
       let spawned = 0;
-      for (let i = 0; i < need && candidates.length > 0; i++) {
-        const idx = Math.floor(Math.random() * candidates.length);
-        const t = candidates.splice(idx, 1)[0];
-        const tier = Math.floor(Math.random() * 8) + 1; // level 1..8 varied strength
-        const baseFleet = Math.round(12 * Math.pow(1.48, tier - 1) + Math.random() * (tier * 12));
-        t.owner = 'pirate';
-        t.ownerId = null;
-        t.ownerName = 'Пираты';
-        t.isPirate = true;
-        t.isCapital = false;
-        t.level = tier;
-        t.fleet = baseFleet;
-        t.name = PIRATE_NAMES[Math.floor(Math.random() * PIRATE_NAMES.length)];
-        t.rewardScrap = Math.round(tier * 90 + baseFleet * 1.8);
-        spawned += 1;
+      const byGal = {};
+      (state.galaxyTargets || []).forEach(t => {
+        if (!t) return;
+        const g = t.galaxyId || 1;
+        if (!byGal[g]) byGal[g] = [];
+        byGal[g].push(t);
+      });
+      for (let g = 1; g <= gCount; g++) {
+        const list = byGal[g] || [];
+        const pirates = list.filter(t => t.owner === 'pirate' && !t.isBlackHole && !t.isBonus);
+        // Trim excess pirates (> 4) back to neutral planets
+        if (pirates.length > 4) {
+          const keepCount = 2 + Math.floor(Math.random() * 3); // 2..4
+          // Shuffle so trimming isn't biased
+          for (let i = pirates.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [pirates[i], pirates[j]] = [pirates[j], pirates[i]];
+          }
+          const toRevert = pirates.slice(keepCount);
+          toRevert.forEach(t => {
+            t.owner = 'neutral';
+            t.ownerId = null;
+            t.ownerName = 'Нейтральная';
+            t.isPirate = false;
+            t.level = 1 + Math.floor(Math.random() * 3);
+            t.fleet = 12 + Math.floor(Math.random() * 20);
+            t.rewardScrap = Math.round(t.level * 45 + t.fleet * 0.9);
+            if (Array.isArray(typeof PLANET_NAMES !== 'undefined' ? PLANET_NAMES : null) && PLANET_NAMES.length) {
+              t.name = PLANET_NAMES[Math.floor(Math.random() * PLANET_NAMES.length)];
+            }
+          });
+          // Rebalance kept pirates to varied strengths (1..8)
+          const kept = pirates.slice(0, keepCount);
+          const tiers = [1, 2, 3, 4, 5, 6, 7, 8];
+          for (let i = tiers.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1));
+            [tiers[i], tiers[j]] = [tiers[j], tiers[i]];
+          }
+          kept.forEach((t, idx) => {
+            const tier = tiers[idx % tiers.length];
+            const baseFleet = Math.round(12 * Math.pow(1.48, tier - 1) + Math.random() * (tier * 12));
+            t.level = tier;
+            t.fleet = baseFleet;
+            t.rewardScrap = Math.round(tier * 90 + baseFleet * 1.8);
+          });
+          continue;
+        }
+        // Top up systems with fewer than 2 pirates to 2..4 varied-strength pirates
+        if (pirates.length < 2) {
+          const desired = 2 + Math.floor(Math.random() * 3); // 2..4
+          const need = desired - pirates.length;
+          const candidates = list.filter(t => t.owner === 'neutral' && !t.isCapital && !t.isBlackHole && !t.isBonus);
+          const usedTiers = new Set(pirates.map(p => p.level || 1));
+          const poolTiers = [1, 2, 3, 4, 5, 6, 7, 8].filter(lv => !usedTiers.has(lv));
+          for (let i = 0; i < need && candidates.length > 0; i++) {
+            const idx = Math.floor(Math.random() * candidates.length);
+            const t = candidates.splice(idx, 1)[0];
+            const tier = poolTiers.length > 0
+              ? poolTiers.splice(Math.floor(Math.random() * poolTiers.length), 1)[0]
+              : (Math.floor(Math.random() * 8) + 1);
+            const baseFleet = Math.round(12 * Math.pow(1.48, tier - 1) + Math.random() * (tier * 12));
+            t.owner = 'pirate';
+            t.ownerId = null;
+            t.ownerName = 'Пираты';
+            t.isPirate = true;
+            t.isCapital = false;
+            t.level = tier;
+            t.fleet = baseFleet;
+            t.name = PIRATE_NAMES[Math.floor(Math.random() * PIRATE_NAMES.length)];
+            t.rewardScrap = Math.round(tier * 90 + baseFleet * 1.8);
+            spawned += 1;
+          }
+        }
       }
       return spawned;
     }
@@ -1300,7 +1355,7 @@
             const upgs = upgradeBotPlanets(bot, 25);
             state.galaxyTargets = state.galaxyTargets.filter(t => t.id !== pBase.id);
             logBotWar(`☠️ ${bot.name} разгромил пиратов «${pBase.name}» ур.${pBase.level || 1} (+${fmtNum(pLoot)} обл.${upgs ? `, +${upgs} ур.` : ''})`);
-            if (typeof spawnPirates === 'function') setTimeout(() => spawnPirates(20), 0);
+            if (typeof spawnPirates === 'function') setTimeout(() => spawnPirates(), 0);
             return;
           }
         }
@@ -1757,7 +1812,7 @@
       if (state.bots.length === 0) {
         spawnSmartBots();
       }
-      spawnPirates(20);
+      spawnPirates();
       state.bots.forEach(b => {
         if (typeof b.crystals !== 'number') b.crystals = 20000;
         if (!Array.isArray(b.expeditions)) b.expeditions = [];
@@ -1858,21 +1913,35 @@
         });
         state._galaxyRedistV2 = true;
       }
-      const existingGalaxyIds = new Set(state.galaxyTargets.map(t => t.galaxyId));
-      const needsAllGalaxies = existingGalaxyIds.size < GALAXY_COUNT;
-      if (needsAllGalaxies) {
+      {
         const existingIds = new Set(state.planets.map(p => p.id));
-        let merged = [];
+        const byGalExisting = {};
+        state.galaxyTargets.forEach(t => {
+          const gg = t.galaxyId || 1;
+          if (!byGalExisting[gg]) byGalExisting[gg] = [];
+          byGalExisting[gg].push(t);
+        });
+        let addedAny = false;
+        const extras = [];
         for (let g = 1; g <= GALAXY_COUNT; g++) {
-          const gExisting = state.galaxyTargets.filter(t => (t.galaxyId || 1) === g);
-          if (gExisting.length >= 60) {
-            merged = merged.concat(gExisting);
-          } else {
-            merged = merged.concat(generateSingleGalaxyTargets(g, g === 1 ? GALAXY_ISLAND_COUNT : 100));
+          const gList = byGalExisting[g] || [];
+          const neutralCnt = gList.filter(t => t && t.owner === 'neutral' && !t.isBlackHole && !t.isBonus).length;
+          if (neutralCnt < 90) {
+            const targetCnt = 90 + Math.floor(Math.random() * 31); // 90..120 neutral planets
+            const need = Math.max(1, targetCnt - neutralCnt);
+            const fresh = generateSingleGalaxyTargets(g, g === 1 ? need + 1 : need)
+              .filter(t => !existingIds.has(t.id));
+            extras.push(...fresh);
+            addedAny = true;
           }
         }
-        state.galaxyTargets = merged.filter(t => !existingIds.has(t.id));
+        if (addedAny) {
+          state.galaxyTargets = state.galaxyTargets.concat(extras);
+        }
       }
+      if (typeof spawnPirates === 'function') spawnPirates();
+      (state.galaxyTargets || []).forEach(t => { if (t && t.isBonus) t.ownerName = 'Бафф планета'; });
+      (state.planets || []).forEach(p => { if (p && p.isBonus) p.ownerName = 'Бафф планета'; });
       state.planets.forEach((p, idx) => {
         if (typeof p.x3 !== 'number') {
           if (p.id === 'terra-1') { p.x3 = 0; p.y3 = 0; p.z3 = 0; }
@@ -2396,22 +2465,79 @@
       });
       return res;
     }
+    const BONUS_MAX_PER_STAT = 5;
+    function getOwnedBonusCountByStat(stat) {
+      if (!stat || !state) return 0;
+      const now = Date.now();
+      const seen = new Set();
+      let cnt = 0;
+      (state.planets || []).forEach(p => {
+        if (!p || !p.isBonus || p.bonusStat !== stat) return;
+        if (p.bonusExpiresAt && now >= p.bonusExpiresAt) return;
+        if (seen.has(p.id)) return;
+        seen.add(p.id);
+        cnt += 1;
+      });
+      return cnt;
+    }
     function getActiveBonusPlanetBuffs() {
-      const res = { attack: 0, defense: 0, production: 0, speed: 0, lootAttack: 0, lootDefense: 0, list: [] };
+      const res = { attack: 0, defense: 0, production: 0, speed: 0, lootAttack: 0, lootDefense: 0, list: [], counts: { attack: 0, defense: 0, production: 0, speed: 0, lootAttack: 0, lootDefense: 0 } };
       const now = Date.now();
       const myClanId = state.clan ? state.clan.id : null;
+      const seen = new Set();
+      const myStatCounts = {};
       const all = [...(state.planets || []), ...(state.galaxyTargets || [])];
       all.forEach(p => {
-        if (!p || !p.isBonus || !p.bonusStat) return;
+        if (!p || !p.isBonus || !p.bonusStat || seen.has(p.id)) return;
         if (p.bonusExpiresAt && now >= p.bonusExpiresAt) return;
-        const ownedByMe = state.planets.some(mp => mp.id === p.id);
+        const ownedByMe = (state.planets || []).some(mp => mp.id === p.id);
         const ownedByClan = Boolean(myClanId && p.bonusClanId === myClanId);
-        if (ownedByMe || ownedByClan) {
+        if (ownedByMe) {
+          seen.add(p.id);
+          const cur = myStatCounts[p.bonusStat] || 0;
+          if (cur >= BONUS_MAX_PER_STAT) return;
+          myStatCounts[p.bonusStat] = cur + 1;
+          res.counts[p.bonusStat] = (res.counts[p.bonusStat] || 0) + 1;
+          res[p.bonusStat] = (res[p.bonusStat] || 0) + (Number(p.bonusValue) || 0);
+          res.list.push(p);
+        } else if (ownedByClan) {
+          seen.add(p.id);
+          res.counts[p.bonusStat] = (res.counts[p.bonusStat] || 0) + 1;
           res[p.bonusStat] = (res[p.bonusStat] || 0) + (Number(p.bonusValue) || 0);
           res.list.push(p);
         }
       });
       return res;
+    }
+    const __IG_BUFF_PILL_META = {
+      attack: { icon: '⚔️', lbl: 'к атаке', cls: 'text-rose-200 border-rose-300/45 bg-rose-950/75' },
+      defense: { icon: '🛡️', lbl: 'к защите', cls: 'text-sky-200 border-sky-300/45 bg-sky-950/75' },
+      production: { icon: '⚙️', lbl: 'к добыче', cls: 'text-amber-200 border-amber-300/45 bg-amber-950/75' },
+      speed: { icon: '⚡', lbl: 'к скорости', cls: 'text-cyan-200 border-cyan-300/45 bg-cyan-950/75' },
+      lootAttack: { icon: '💰', lbl: 'добыча (атк)', cls: 'text-emerald-200 border-emerald-300/45 bg-emerald-950/75' },
+      lootDefense: { icon: '🏰', lbl: 'добыча (защ)', cls: 'text-indigo-200 border-indigo-300/45 bg-indigo-950/75' }
+    };
+    let __igLastBuffBarSig = '';
+    function renderHudBuffPlanetsBarHtml() {
+      const bp = getActiveBonusPlanetBuffs();
+      const keys = (typeof BONUS_STAT_KEYS !== 'undefined' ? BONUS_STAT_KEYS : Object.keys(__IG_BUFF_PILL_META))
+        .filter(k => (bp[k] || 0) > 0);
+      if (keys.length === 0) return '';
+      return keys.map(k => {
+        const m = __IG_BUFF_PILL_META[k] || { icon: '★', lbl: k, cls: 'text-white border-white/50 bg-slate-900/80' };
+        const cnt = bp.counts[k] || 0;
+        const cntTxt = cnt > 1 ? ` <span class="opacity-75 text-[9px]">(${cnt}/${BONUS_MAX_PER_STAT})</span>` : '';
+        return `<span class="px-2 py-0.5 rounded-full border ${m.cls} text-[10px] font-extrabold tabular-nums whitespace-nowrap shadow-md backdrop-blur-sm">${m.icon} +${bp[k]}% ${m.lbl}${cntTxt}</span>`;
+      }).join('');
+    }
+    function syncHudBuffPlanetsBar() {
+      const el = document.getElementById('hud-buff-planets-bar');
+      if (!el) return;
+      const html = renderHudBuffPlanetsBarHtml();
+      if (html === __igLastBuffBarSig) return;
+      __igLastBuffBarSig = html;
+      el.innerHTML = html;
+      el.classList.toggle('hidden', !html);
     }
 
     function getBonuses() {
@@ -3675,7 +3801,7 @@
             `+${pirateCrystals} крист. • +${pirateFrags} фрагм. • +${fmtNum(lootScrap)} обл. • база переродится в другом месте`,
             'green'
           );
-          setTimeout(() => spawnPirates(20), 0);
+          setTimeout(() => spawnPirates(), 0);
           saveState();
           renderView();
           return;
@@ -4020,6 +4146,18 @@
       if (!origin || !target) return;
       if (target.isCapital) {
         showToast('Главная планета защищена', 'На главные планеты нападать нельзя.', 'gold');
+        return;
+      }
+      if (target.isBonus && target.bonusStat && getOwnedBonusCountByStat(target.bonusStat) >= BONUS_MAX_PER_STAT) {
+        const lbl = (typeof BONUS_STAT_LABELS !== 'undefined' && BONUS_STAT_LABELS[target.bonusStat]) || target.bonusStat;
+        if (typeof openModal === 'function') {
+          openModal(`<div class="ig-aos-modal p-4 w-full max-w-sm mx-auto text-center space-y-3">
+            <div class="text-2xl">★</div>
+            <h3 class="text-base font-extrabold text-amber-200">Лимит бафф планет (${BONUS_MAX_PER_STAT}/${BONUS_MAX_PER_STAT})</h3>
+            <p class="text-xs text-slate-300">У вас уже захвачено максимум <strong>${BONUS_MAX_PER_STAT}</strong> бафф планет типа «<strong>${lbl}</strong>». Проценты от всех 5 уже суммируются.</p>
+            <button type="button" onclick="closeModal()" class="ig-aos-gold-btn px-4 py-1.5 text-xs">Понятно</button>
+          </div>`);
+        }
         return;
       }
       if (target.owner === 'neutral' && getRemainingNeutralQuota() <= 0) {
@@ -4397,6 +4535,16 @@
       }
       if (target.isCapital) {
         showToast('Главная планета защищена', `На столицу «${target.name}» нападать нельзя.`, 'gold');
+        return;
+      }
+      if (target.isBonus && target.bonusStat && getOwnedBonusCountByStat(target.bonusStat) >= BONUS_MAX_PER_STAT) {
+        const lbl = (typeof BONUS_STAT_LABELS !== 'undefined' && BONUS_STAT_LABELS[target.bonusStat]) || target.bonusStat;
+        openModal(`<div class="ig-aos-modal p-4 w-full max-w-sm mx-auto text-center space-y-3">
+          <div class="text-2xl">★</div>
+          <h3 class="text-base font-extrabold text-amber-200">Лимит бафф планет (${BONUS_MAX_PER_STAT}/${BONUS_MAX_PER_STAT})</h3>
+          <p class="text-xs text-slate-300">У вас уже захвачено максимум <strong>${BONUS_MAX_PER_STAT}</strong> бафф планет типа «<strong>${lbl}</strong>». Проценты от всех 5 уже суммируются в верхней панели.</p>
+          <button type="button" onclick="closeModal()" class="ig-aos-gold-btn px-4 py-1.5 text-xs">Понятно</button>
+        </div>`);
         return;
       }
       const isWeakTgt = isTargetWeakVsMe(target);
@@ -4783,6 +4931,7 @@
       if (gf) gf.textContent = fmtNum(getTotalFleet());
       const gc = document.getElementById('g3d-hud-crystals');
       if (gc) gc.textContent = fmtNum(state.crystals);
+      syncHudBuffPlanetsBar();
       syncSelectedUpgradeUI();
     }
     function syncSelectedUpgradeUI() {
@@ -5509,12 +5658,12 @@
         sphere: 'radial-gradient(circle at 38% 38%, #1e1b4b 0%, #090514 55%, #000000 100%)'
       },
       bonus: {
-        id: 'bonus', label: 'Бонусная планета', short: 'Бонус',
-        base: '#0ea5e9', dark: '#0c4a6e', light: '#7dd3fc', cloud: 'rgba(186,230,253,0.45)',
-        hex: 0x00a8ff, emissive: 0x0284c7, glow: 0x38bdf8, ring: 0x38bdf8,
-        dot: 'bg-sky-400', text: 'text-sky-300', badge: 'bg-sky-500/25 text-sky-200 border border-sky-400/60',
-        border: 'border-sky-400/75', lbl: 'bg-sky-950/90 text-sky-200 border-sky-400/70',
-        sphere: 'radial-gradient(circle at 32% 30%, #bae6fd 0%, #0ea5e9 45%, #075985 100%)'
+        id: 'bonus', label: 'Бафф планета', short: 'Бафф',
+        base: '#f1f5f9', dark: '#cbd5e1', light: '#ffffff', cloud: 'rgba(255,255,255,0.68)',
+        hex: 0xffffff, emissive: 0xe2e8f0, glow: 0xffffff, ring: 0xffffff,
+        dot: 'bg-white', text: 'text-white', badge: 'bg-white/25 text-white border border-white/75',
+        border: 'border-white/85', lbl: 'bg-slate-900/90 text-white border-white/80',
+        sphere: 'radial-gradient(circle at 32% 30%, #ffffff 0%, #f1f5f9 52%, #94a3b8 100%)'
       },
       mine: {
         id: 'mine', label: 'Ваша планета', short: 'Ваши',
@@ -5668,8 +5817,10 @@
           const v = height[y * w + ((x + shift) % w)];
           const i = (y * w + x) * 4;
           const land = v > 0.52;
-          const k = land ? 0.88 + (v - 0.52) * 1.2 : 0.5 + v * 0.62;
-          img.data[i] *= k; img.data[i + 1] *= k; img.data[i + 2] *= land ? k : k * 1.12;
+          const k = tierId === 'bonus'
+            ? (land ? 0.96 + (v - 0.52) * 0.25 : 0.88 + v * 0.2)
+            : (land ? 0.88 + (v - 0.52) * 1.2 : 0.5 + v * 0.62);
+          img.data[i] *= k; img.data[i + 1] *= k; img.data[i + 2] *= (tierId === 'bonus' ? k : (land ? k : k * 1.12));
           bimg.data[i] = bimg.data[i + 1] = bimg.data[i + 2] = v * 255;
           bimg.data[i + 3] = 255;
         }
@@ -5853,6 +6004,7 @@
                     <span id="hud-rates-caret" style="display:inline-block;transition:transform .15s ease;transform:${window.__igHudRatesOpen ? 'rotate(180deg)' : 'rotate(0deg)'};">▾</span>
                   </button>
                 </div>
+                <div id="hud-buff-planets-bar" class="${renderHudBuffPlanetsBarHtml() ? '' : 'hidden'} flex flex-wrap items-center justify-center gap-1 max-w-[92vw] sm:max-w-[680px]">${renderHudBuffPlanetsBarHtml()}</div>
                 <div id="hud-rates-dropdown" class="${window.__igHudRatesOpen ? '' : 'hidden'} rounded-full px-3.5 py-1.5 border border-[#7fa6bd]/45 bg-[#0c1f2e]/95 shadow-[0_8px_24px_rgba(0,0,0,0.6)] flex items-center gap-3 sm:gap-4 text-[11px] sm:text-xs font-extrabold tabular-nums whitespace-nowrap backdrop-blur-md">
                   <span class="flex items-center gap-1 text-amber-200" title="Добыча обломков в час"><i data-lucide="coins" class="w-3.5 h-3.5 text-amber-300"></i>+<span id="hud-rate-scrap-h">${fmtNum(Math.round((getTotalRates().scrap || 0) * 3600))}</span>/ч</span>
                   <span class="flex items-center gap-1 text-cyan-200" title="Производство флота в час"><i data-lucide="rocket" class="w-3.5 h-3.5 text-cyan-300"></i>+<span id="hud-rate-fleet-h">${fmtNum(Math.round((getTotalRates().fleet || 0) * 3600))}</span>/ч</span>
@@ -5988,7 +6140,7 @@
               `;
             })() : (() => {
               const targetIcon = sel.isBlackHole ? '🕳️' : (sel.owner === 'pirate' ? '☠️' : (sel.isBonus ? '★' : (sel.owner === 'neutral' ? '🪐' : '⚔️')));
-              const ownerLabel = sel.isBlackHole ? 'Чёрная дыра' : (sel.owner === 'pirate' ? 'Пираты' : (sel.owner === 'neutral' ? 'Нейтральная' : (sel.ownerName || 'Враг')));
+              const ownerLabel = sel.isBlackHole ? 'Чёрная дыра' : (sel.owner === 'pirate' ? 'Пираты' : (sel.isBonus ? 'Бафф планета' : (sel.owner === 'neutral' ? 'Нейтральная' : (sel.ownerName || 'Враг'))));
               const powerTxt = sel.isBlackHole ? fmtNum(sel.fleet || getBlackHoleDefense(sel.level)) : (isTargetScouted(sel) ? fmtNum(sel.fleet) : '?');
               return `
                 <div id="ig-sel-planet-panel" class="absolute z-30 flex items-center gap-2 sm:gap-3 pointer-events-auto" style="left:50%;top:50%;transform:translate(-50%,-100%);will-change:left,top;">
@@ -6022,7 +6174,7 @@
                     </div>
                     <div class="text-[9.5px] font-mono text-amber-200/75 mt-0.5">X: ${Math.round((getWorldPos(sel).x) || 0)} &nbsp;Y: ${Math.round((getWorldPos(sel).z) || 0)}</div>
                     ${sel.isCapital ? `<div class="mt-1 px-2 py-0.5 rounded-full text-[9px] font-extrabold bg-amber-500/20 border border-amber-400/50 text-amber-200 inline-block">🛡️ Столица • Защита</div>` : ''}
-                    ${sel.isBonus ? `<div class="mt-0.5 text-[9px] font-bold text-sky-300">★ +${sel.bonusValue}% ${BONUS_STAT_LABELS[sel.bonusStat] || sel.bonusStat}</div>` : ''}
+                    ${sel.isBonus ? `<div class="mt-0.5 text-[9px] font-bold text-white">★ +${sel.bonusValue}% ${BONUS_STAT_LABELS[sel.bonusStat] || sel.bonusStat}</div>` : ''}
                   </div>
 
                   ${sel.isCapital ? '' : `
@@ -6306,21 +6458,41 @@
           });
         });
 
-        // Giant space meteorites / asteroids (8-12 per galaxy, clear of planets & black holes)
-        const bigCount = 8 + Math.floor(rnd() * 5);
+        // Space asteroids (15-25 per galaxy; 5 of them are 3x larger)
+        const totalAstCount = 15 + Math.floor(rnd() * 11); // 15..25
+        const megaCount = 5;
         const gPlanets = allPlanetsRef.filter(p => (p.galaxyId || 1) === g);
-        for (let b = 0; b < bigCount; b++) {
-          for (let attempt = 0; attempt < 45; attempt++) {
+        for (let b = 0; b < totalAstCount; b++) {
+          const isMega = b < megaCount;
+          const baseRad = 5.5 + rnd() * 3.2; // regular: ~5.5..8.7
+          const rad = isMega ? +(baseRad * 3.0).toFixed(2) : +baseRad.toFixed(2); // 5 mega asteroids 3x larger
+          let placed = false;
+          for (let attempt = 0; attempt < 120; attempt++) {
             const ang = rnd() * Math.PI * 2;
-            const dist = 42 + rnd() * 153;
+            const dist = isMega ? (55 + rnd() * 215) : (32 + rnd() * 275);
             const ax = off.x + Math.cos(ang) * dist;
-            const az = off.z + Math.sin(ang) * dist * 0.85;
-            const rad = 6.5 + rnd() * 8.5;
-            const hit = gPlanets.some(p => Math.hypot(p._wp.x - ax, p._wp.z - az) < rad + (p.isBlackHole ? 20 : 8));
-            const hitAst = allGiantAsteroids.some(a => Math.hypot(a.x - ax, a.z - az) < rad + a.r + 9);
+            const az = off.z + Math.sin(ang) * dist * 0.82;
+            const planetClear = rad + (isMega ? 10 : 7);
+            const hit = gPlanets.some(p => Math.hypot(p._wp.x - ax, p._wp.z - az) < planetClear + (p.isBlackHole ? 16 : 4));
+            const hitAst = allGiantAsteroids.some(a => Math.hypot(a.x - ax, a.z - az) < rad + a.r + (isMega ? 12 : 8));
             if (!hit && !hitAst) {
-              allGiantAsteroids.push({ x: ax, y: off.y + (rnd() - 0.5) * 4, z: az, r: rad, rx: rnd() * 3, ry: rnd() * 3 });
+              allGiantAsteroids.push({ x: ax, y: off.y + (rnd() - 0.5) * 4, z: az, r: rad, isMega, rx: rnd() * 3, ry: rnd() * 3 });
+              placed = true;
               break;
+            }
+          }
+          // Relaxed fallback pass so every galaxy reliably hits 15-25 asteroids with 5 mega ones
+          if (!placed) {
+            for (let attempt = 0; attempt < 60; attempt++) {
+              const ang = rnd() * Math.PI * 2;
+              const dist = 36 + rnd() * 270;
+              const ax = off.x + Math.cos(ang) * dist;
+              const az = off.z + Math.sin(ang) * dist * 0.82;
+              const hitAst = allGiantAsteroids.some(a => Math.hypot(a.x - ax, a.z - az) < rad + a.r + 3);
+              if (!hitAst) {
+                allGiantAsteroids.push({ x: ax, y: off.y + (rnd() - 0.5) * 4, z: az, r: rad, isMega, rx: rnd() * 3, ry: rnd() * 3 });
+                break;
+              }
             }
           }
         }
@@ -6842,8 +7014,8 @@
           bumpMap: tex.bumpMap,
           bumpScale: tierId === 'neutral' ? 0.24 : 0.18,
           emissive: st.emissive,
-          emissiveIntensity: tierId === 'strong' ? 0.45 : (tierId === 'mine' ? 0.48 : 0.28),
-          roughness: tierId === 'mine' ? 0.55 : (tierId === 'neutral' ? 0.88 : 0.72),
+          emissiveIntensity: tierId === 'bonus' ? 0.68 : (tierId === 'strong' ? 0.45 : (tierId === 'mine' ? 0.48 : 0.28)),
+          roughness: tierId === 'bonus' ? 0.3 : (tierId === 'mine' ? 0.55 : (tierId === 'neutral' ? 0.88 : 0.72)),
           metalness: 0.1
         });
         const finalMat = (tierId === 'blackhole')
@@ -6875,7 +7047,7 @@
         scene.add(imesh);
         pickMeshes.push(imesh);
         if (tierId !== 'blackhole') {
-          const atmo = new THREE.InstancedMesh(atmoGeo, new THREE.MeshBasicMaterial({ color: st.glow, transparent: true, opacity: 0.17, side: THREE.BackSide, blending: THREE.AdditiveBlending, depthWrite: false }), list.length);
+          const atmo = new THREE.InstancedMesh(atmoGeo, new THREE.MeshBasicMaterial({ color: st.glow, transparent: true, opacity: tierId === 'bonus' ? 0.3 : 0.17, side: THREE.BackSide, blending: THREE.AdditiveBlending, depthWrite: false }), list.length);
           const m4 = new THREE.Matrix4();
           for (let k = 0; k < list.length; k++) { imesh.getMatrixAt(k, m4); atmo.setMatrixAt(k, m4); }
           atmo.instanceMatrix.needsUpdate = true;
@@ -7581,8 +7753,8 @@
         // Helper: invisible circular barrier walls around giant asteroids, black holes & planets
         const obstacles = [];
         allGiantAsteroids.forEach(a => {
-          const ar = Math.max(6, Number(a.r) || 10);
-          obstacles.push({ x: a.x, z: a.z, r: ar * 1.28 + 26.0 });
+          const ar = Math.max(5.5, Number(a.r) || 10);
+          obstacles.push({ x: a.x, z: a.z, r: ar * 2.0 });
         });
         allPlanetsRef.forEach(p => {
           if (p.id === pOrigin.id || p.id === pTarget.id || !p._wp) return;
@@ -8490,7 +8662,7 @@
       const tabs = [
         { id: 'pirates', label: `☠️ Пираты (${pirates.length})` },
         { id: 'blackholes', label: `🕳️ Чёрные дыры (${bhs.length})` },
-        { id: 'bonus', label: `★ Бонусные (${bonuses.length})` }
+        { id: 'bonus', label: `★ Бафф планеты (${bonuses.length})` }
       ];
       const list = __igZonesTab === 'blackholes' ? bhs : (__igZonesTab === 'bonus' ? bonuses : pirates);
 
@@ -8541,7 +8713,7 @@
               <div class="w-9 h-9 rounded-full border-2 border-[#e5c16a] bg-[#1a2f63] flex items-center justify-center text-base shrink-0">🧭</div>
               <div>
                 <h3 class="text-base sm:text-lg font-extrabold text-amber-100 leading-tight truncate">Активные зоны</h3>
-                <div class="text-[10px] text-slate-400">Быстрый переход к координатам пиратов, чёрных дыр и бонусных планет</div>
+                <div class="text-[10px] text-slate-400">Быстрый переход к координатам пиратов, чёрных дыр и бафф планет</div>
               </div>
             </div>
             <button type="button" id="btn-zones-close" class="ig-aos-close" title="Закрыть">✕</button>
@@ -8589,7 +8761,7 @@
       const wp = typeof getWorldPos === 'function' ? getWorldPos(node) : { x: node.x3 || 0, z: node.z3 || 0 };
       const cx = Math.round(wp.x || 0);
       const cy = Math.round(wp.z || 0);
-      const label = node.isBlackHole ? 'Чёрная дыра' : (node.owner === 'pirate' ? 'Пираты' : (node.isBonus ? 'Бонусная планета' : (node.ownerName || 'Планета')));
+      const label = node.isBlackHole ? 'Чёрная дыра' : (node.owner === 'pirate' ? 'Пираты' : (node.isBonus ? 'Бафф планета' : (node.ownerName || 'Планета')));
       const shareTxt = `📍 ${node.name} (${label}, Ур. ${node.level}) • X: ${cx}, Y: ${cy}`;
       const onlineNames = (Array.isArray(window.igOnlinePlayers) ? window.igOnlinePlayers : [])
         .map(p => String(p && p.name || '').trim())
@@ -10224,7 +10396,7 @@
             level: 3 + Math.floor(Math.random() * 4),
             fleet: 35 + Math.floor(Math.random() * 45),
             owner: 'neutral',
-            ownerName: 'Бонусная планета',
+            ownerName: 'Бафф планета',
             isCapital: false,
             isBonus: true,
             bonusStat: stat,
@@ -10370,8 +10542,8 @@
             </div>
 
             <div class="glass-panel rounded-2xl p-4 border border-sky-400/25 space-y-2">
-              <h3 class="text-sm font-bold text-sky-300">Активные бонусные планеты (+50–70% на 5ч)</h3>
-              <p class="text-[11px] text-slate-400">В каждой из ${GALAXY_COUNT} галактик появляются по 3–4 ярко-синие планеты увеличенного размера (×2). Один игрок может захватить хоть все.</p>
+              <h3 class="text-sm font-bold text-sky-300">Активные бафф планеты (+50–70% на 5ч)</h3>
+              <p class="text-[11px] text-slate-400">В каждой из ${GALAXY_COUNT} галактик появляются по 3–4 белые бафф планеты увеличенного размера (×2). Один игрок может захватить до 5 бафф планет одного типа (их проценты суммируются).</p>
               <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
                 ${state.galaxyTargets.filter(t => t.isBonus).slice(0, 9).map(bp => `
                   <button type="button" data-focus-planet="${bp.id}" class="text-left rounded-xl bg-sky-950/50 border border-sky-400/35 hover:border-sky-300 p-2.5 text-xs transition">
@@ -10407,14 +10579,14 @@
           </div>
 
           <div class="glass-panel rounded-2xl p-4 border border-sky-400/30 space-y-2">
-            <h3 class="text-sm font-bold text-sky-300">Общие бонусы клана от бонусных планет (${bpBuffs.list.length})</h3>
+            <h3 class="text-sm font-bold text-sky-300">Общие бонусы клана от бафф планет (${bpBuffs.list.length})</h3>
             ${bpBuffs.list.length > 0 ? `
               <div class="flex flex-wrap gap-2 text-xs">
                 ${BONUS_STAT_KEYS.filter(k => bpBuffs[k] > 0).map(k => `
                   <span class="px-2.5 py-1 rounded-xl bg-sky-500/20 border border-sky-400/45 text-sky-100 font-bold">${BONUS_STAT_LABELS[k]}: +${bpBuffs[k]}%</span>
                 `).join('')}
               </div>
-            ` : `<p class="text-xs text-slate-400">Захватите любую ярко-синюю бонусную планету в галактике — её бонус (+50–70% на 5 часов) сразу получит весь клан.</p>`}
+            ` : `<p class="text-xs text-slate-400">Захватите любую белую бафф планету в галактике — её бонус (+50–70% на 5 часов) сразу получит весь клан.</p>`}
           </div>
 
           <div class="glass-panel rounded-2xl p-4 border border-indigo-400/25 space-y-2.5">
