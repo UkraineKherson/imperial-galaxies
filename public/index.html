@@ -1031,7 +1031,8 @@
       return attackerRating > defenderRating * GAME_CONFIG.ratingProtectRatio;
     }
     function isTargetWeakVsMe(target) {
-      if (!target || target.owner !== 'bot' || !target.ownerId) return false;
+      if (!target || target.isBonus || target.isBlackHole || target.owner === 'pirate' || target.owner === 'neutral') return false;
+      if (target.owner !== 'bot' || !target.ownerId) return false;
       const bot = state.bots.find(b => b.id === target.ownerId);
       if (!bot) return false;
       return isProtectedByRatingRule(getPlayerRating(), getBotRating(bot));
@@ -1942,6 +1943,86 @@
       if (typeof spawnPirates === 'function') spawnPirates();
       (state.galaxyTargets || []).forEach(t => { if (t && t.isBonus) t.ownerName = 'Бафф планета'; });
       (state.planets || []).forEach(p => { if (p && p.isBonus) p.ownerName = 'Бафф планета'; });
+      // Multi-pass per-galaxy de-overlap so black holes, pirates, bonus planets & regular planets never sit on top of each other
+      (function deoverlapGalaxies() {
+        const gCount = typeof GALAXY_COUNT !== 'undefined' ? GALAXY_COUNT : 30;
+        const getObjRad = o => {
+          if (o.isBlackHole) return 18.0;
+          if (o.isBonus || o.owner === 'pirate') return 9.0;
+          if (o.id === 'terra-1') return 10.0;
+          return 5.5;
+        };
+        for (let g = 1; g <= gCount; g++) {
+          const items = [
+            ...(state.planets || []).filter(p => p && (p.galaxyId || 1) === g),
+            ...(state.galaxyTargets || []).filter(t => t && (t.galaxyId || 1) === g)
+          ];
+          if (items.length < 2) continue;
+          // Ensure numeric x3/z3 exist
+          items.forEach(o => {
+            if (typeof o.x3 !== 'number' || typeof o.z3 !== 'number') {
+              const a = typeof o.angle === 'number' ? o.angle : Math.random() * Math.PI * 2;
+              const d = typeof o.dist === 'number' ? o.dist : (50 + Math.random() * 140);
+              o.x3 = +(Math.cos(a) * d).toFixed(2);
+              o.z3 = +(Math.sin(a) * d * 0.85).toFixed(2);
+            }
+          });
+          for (let pass = 0; pass < 8; pass++) {
+            let moved = false;
+            for (let i = 0; i < items.length; i++) {
+              const a = items[i];
+              const ra = getObjRad(a);
+              for (let j = i + 1; j < items.length; j++) {
+                const b = items[j];
+                const rb = getObjRad(b);
+                const gap = (a.isBlackHole && b.isBlackHole) ? 20.0 : ((a.isBlackHole || b.isBlackHole) ? 14.0 : 6.0);
+                const minDist = ra + rb + gap;
+                let dx = b.x3 - a.x3;
+                let dz = b.z3 - a.z3;
+                let dist = Math.hypot(dx, dz);
+                if (dist < minDist) {
+                  if (dist < 0.01) {
+                    const ang = Math.random() * Math.PI * 2;
+                    dx = Math.cos(ang);
+                    dz = Math.sin(ang);
+                    dist = 1;
+                  } else {
+                    dx /= dist;
+                    dz /= dist;
+                  }
+                  const push = (minDist - dist) * 0.55;
+                  const aFixed = a.id === 'terra-1';
+                  const bFixed = b.id === 'terra-1';
+                  if (!aFixed && !bFixed) {
+                    a.x3 = +(a.x3 - dx * push).toFixed(2);
+                    a.z3 = +(a.z3 - dz * push).toFixed(2);
+                    b.x3 = +(b.x3 + dx * push).toFixed(2);
+                    b.z3 = +(b.z3 + dz * push).toFixed(2);
+                  } else if (aFixed && !bFixed) {
+                    b.x3 = +(b.x3 + dx * push * 2).toFixed(2);
+                    b.z3 = +(b.z3 + dz * push * 2).toFixed(2);
+                  } else if (!aFixed && bFixed) {
+                    a.x3 = +(a.x3 - dx * push * 2).toFixed(2);
+                    a.z3 = +(a.z3 - dz * push * 2).toFixed(2);
+                  }
+                  moved = true;
+                }
+              }
+            }
+            // Clamp inside galaxy ellipse (keep clear of outer asteroid ring)
+            items.forEach(o => {
+              if (o.id === 'terra-1') return;
+              const rx = 315, rz = 258;
+              const norm = Math.hypot(o.x3 / rx, o.z3 / rz);
+              if (norm > 1.0) {
+                o.x3 = +(o.x3 / norm).toFixed(2);
+                o.z3 = +(o.z3 / norm).toFixed(2);
+              }
+            });
+            if (!moved) break;
+          }
+        }
+      })();
       state.planets.forEach((p, idx) => {
         if (typeof p.x3 !== 'number') {
           if (p.id === 'terra-1') { p.x3 = 0; p.y3 = 0; p.z3 = 0; }
@@ -4577,7 +4658,7 @@
       openModal(`
         <div class="flex items-start justify-between gap-3 mb-4">
           <div class="flex items-center gap-3">
-            ${renderPlanetSphere(target.theme, 'w-12 h-12 shrink-0')}
+            ${target.isBonus ? `<div class="planet-sphere w-12 h-12 shrink-0 border border-white/80" style="background:${THREAT_STYLES.bonus.sphere};box-shadow:0 0 14px rgba(255,255,255,0.45);"></div>` : renderPlanetSphere(target.theme, 'w-12 h-12 shrink-0')}
             <div>
               <h3 class="text-lg font-bold text-white">${target.name}</h3>
               <p class="text-xs text-slate-400">${target.system} • ${target.ownerName}</p>
@@ -4607,12 +4688,7 @@
         </div>
 
         <div class="space-y-3 text-sm">
-          <div>
-            <label class="block text-xs text-slate-300 mb-1">Планета отправления</label>
-            <select id="atk-origin" class="w-full rounded-xl bg-space-900 border border-indigo-400/30 px-3 py-2 text-sm text-white focus:outline-none focus:border-cyan-400">
-              ${planetOpts}
-            </select>
-          </div>
+          <input type="hidden" id="atk-origin" value="${origin.id}" />
           <div>
             <div class="flex items-center justify-between text-xs mb-1">
               <span class="text-slate-300">Отправить кораблей</span>
@@ -6458,39 +6534,38 @@
           });
         });
 
-        // Space asteroids (15-25 per galaxy; 5 of them are 3x larger)
+        // Space asteroids (15-25 per galaxy; 5 of them are 3x larger) — strictly clear of ALL planets, pirates & black holes
         const totalAstCount = 15 + Math.floor(rnd() * 11); // 15..25
         const megaCount = 5;
         const gPlanets = allPlanetsRef.filter(p => (p.galaxyId || 1) === g);
+        const getPlanetVisRad = p => {
+          if (p.isBlackHole) return Math.min(9.5, 6.2 + Math.min(12, p.level || 1) * 0.26) + 12.0;
+          if (p.isBonus || p.owner === 'pirate') return (1.15 + (p.level || 1) * 0.22) * 2.0 + 5.0;
+          if (p.id === 'terra-1') return 7.5;
+          return 4.8;
+        };
         for (let b = 0; b < totalAstCount; b++) {
           const isMega = b < megaCount;
-          const baseRad = 5.5 + rnd() * 3.2; // regular: ~5.5..8.7
-          const rad = isMega ? +(baseRad * 3.0).toFixed(2) : +baseRad.toFixed(2); // 5 mega asteroids 3x larger
+          const baseRad = 5.5 + rnd() * 3.0; // regular: ~5.5..8.5
+          const targetRad = isMega ? +(baseRad * 3.0).toFixed(2) : +baseRad.toFixed(2);
           let placed = false;
-          for (let attempt = 0; attempt < 120; attempt++) {
-            const ang = rnd() * Math.PI * 2;
-            const dist = isMega ? (55 + rnd() * 215) : (32 + rnd() * 275);
-            const ax = off.x + Math.cos(ang) * dist;
-            const az = off.z + Math.sin(ang) * dist * 0.82;
-            const planetClear = rad + (isMega ? 10 : 7);
-            const hit = gPlanets.some(p => Math.hypot(p._wp.x - ax, p._wp.z - az) < planetClear + (p.isBlackHole ? 16 : 4));
-            const hitAst = allGiantAsteroids.some(a => Math.hypot(a.x - ax, a.z - az) < rad + a.r + (isMega ? 12 : 8));
-            if (!hit && !hitAst) {
-              allGiantAsteroids.push({ x: ax, y: off.y + (rnd() - 0.5) * 4, z: az, r: rad, isMega, rx: rnd() * 3, ry: rnd() * 3 });
-              placed = true;
-              break;
-            }
-          }
-          // Relaxed fallback pass so every galaxy reliably hits 15-25 asteroids with 5 mega ones
-          if (!placed) {
-            for (let attempt = 0; attempt < 60; attempt++) {
+          // Try full size first, then slightly smaller only if super crowded — NEVER overlap planets/pirates/black holes
+          const scales = isMega ? [1.0, 0.88, 0.78] : [1.0, 0.85];
+          for (let si = 0; si < scales.length && !placed; si++) {
+            const rad = +(targetRad * scales[si]).toFixed(2);
+            const astVisRad = rad * 1.42; // accounts for elongated 1.32 x 1.06 asteroid mesh
+            const tries = si === 0 ? 180 : 120;
+            for (let attempt = 0; attempt < tries; attempt++) {
               const ang = rnd() * Math.PI * 2;
-              const dist = 36 + rnd() * 270;
+              const dist = isMega ? (55 + rnd() * 235) : (32 + rnd() * 285);
               const ax = off.x + Math.cos(ang) * dist;
               const az = off.z + Math.sin(ang) * dist * 0.82;
-              const hitAst = allGiantAsteroids.some(a => Math.hypot(a.x - ax, a.z - az) < rad + a.r + 3);
+              const hit = gPlanets.some(p => Math.hypot(p._wp.x - ax, p._wp.z - az) < astVisRad + getPlanetVisRad(p) + 4.5);
+              if (hit) continue;
+              const hitAst = allGiantAsteroids.some(a => Math.hypot(a.x - ax, a.z - az) < astVisRad + (a.r * 1.42) + 8.0);
               if (!hitAst) {
                 allGiantAsteroids.push({ x: ax, y: off.y + (rnd() - 0.5) * 4, z: az, r: rad, isMega, rx: rnd() * 3, ry: rnd() * 3 });
+                placed = true;
                 break;
               }
             }
@@ -10894,10 +10969,22 @@
           const lvl = 1 + Math.floor(Math.random() * 10);
           const randMult = +(0.65 + Math.random() * 0.80).toFixed(2);
           const defense = Math.max(1000, Math.round(getBlackHoleDefense(lvl) * randMult));
-          const angle = Math.random() * Math.PI * 2;
-          const dist = 62 + Math.random() * 84;
-          const x3 = +(Math.cos(angle) * dist * 1.12).toFixed(2);
-          const z3 = +(Math.sin(angle) * dist * 0.92).toFixed(2);
+          let angle = Math.random() * Math.PI * 2;
+          let dist = 70 + Math.random() * 165;
+          let x3 = +(Math.cos(angle) * dist * 1.12).toFixed(2);
+          let z3 = +(Math.sin(angle) * dist * 0.92).toFixed(2);
+          const existingInG = [
+            ...state.planets.filter(p => (p.galaxyId || 1) === g),
+            ...state.galaxyTargets.filter(t => (t.galaxyId || 1) === g)
+          ];
+          for (let tries = 0; tries < 80; tries++) {
+            const ta = Math.random() * Math.PI * 2;
+            const td = 68 + Math.random() * 185;
+            const tx = +(Math.cos(ta) * td * 1.1).toFixed(2);
+            const tz = +(Math.sin(ta) * td * 0.88).toFixed(2);
+            const tooClose = existingInG.some(o => Math.hypot((o.x3 || 0) - tx, (o.z3 || 0) - tz) < (o.isBlackHole ? 56 : 30));
+            if (!tooClose) { angle = ta; dist = td; x3 = tx; z3 = tz; break; }
+          }
           const y3 = +((Math.random() - 0.5) * 14).toFixed(2);
           state.galaxyTargets.push({
             id: `bh_g${g}_${k + 1}_${Math.floor(Math.random() * 9000 + 1000)}`,
