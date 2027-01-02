@@ -1941,11 +1941,43 @@
         }
       }
       if (typeof spawnPirates === 'function') spawnPirates();
+      const _inferBonusStatFromName = (nm) => {
+        const s = String(nm || '').toLowerCase();
+        if (s.includes('ферм') || s.includes('фарм') || s.includes('добыч') && (s.includes('атак') || s.includes('защит'))) return 'lootAttack';
+        if (s.includes('атак')) return 'attack';
+        if (s.includes('защит')) return 'defense';
+        if (s.includes('скорост')) return 'speed';
+        if (s.includes('мобилиз') || s.includes('добыч')) return 'production';
+        return 'attack';
+      };
       (state.galaxyTargets || []).forEach(t => {
-        if (t && t.isBonus && (!t.owner || t.owner === 'neutral')) t.ownerName = 'Бафф планета';
+        if (!t) return;
+        if (t.isBonus) {
+          if (t.bonusStat === 'production') t.name = '★ Мобилизация';
+          else if (t.bonusStat === 'lootAttack' || t.bonusStat === 'lootDefense') { t.bonusStat = 'lootAttack'; t.name = '★ Фермерство'; }
+          
+          if (!t.owner || t.owner === 'neutral') {
+            t.ownerName = 'Бафф планета';
+            t.fleet = 0; // Buffer planet: starts with 0 garrison
+          }
+        }
       });
       (state.planets || []).forEach(p => {
-        if (p && p.isBonus) p.ownerName = state.playerName || 'Вы';
+        if (!p) return;
+        // Auto-restore buff status if captured before the fix
+        if (!p.isBonus && String(p.name || '').trim().startsWith('★')) {
+          p.isBonus = true;
+          p.bonusStat = _inferBonusStatFromName(p.name);
+          p.bonusValue = p.bonusValue || 55;
+          p.bonusExpiresAt = p.bonusExpiresAt || (Date.now() + 5 * 60 * 60 * 1000);
+          p.bonusClanId = state.clan ? state.clan.id : null;
+        }
+        if (p.isBonus) {
+          p.ownerName = state.playerName || 'Вы';
+          if (p.bonusStat === 'production') p.name = '★ Мобилизация';
+          else if (p.bonusStat === 'lootAttack' || p.bonusStat === 'lootDefense') { p.bonusStat = 'lootAttack'; p.name = '★ Фермерство'; }
+          
+        }
       });
       // Multi-pass per-galaxy de-overlap so black holes, pirates, bonus planets & regular planets never sit on top of each other
       (function deoverlapGalaxies() {
@@ -2040,6 +2072,7 @@
       });
     }
     normalizeState();
+    if (typeof syncHudBuffPlanetsBar === 'function') syncHudBuffPlanetsBar();
 
     // Formatting utilities
     function fmtNum(n) {
@@ -2571,11 +2604,12 @@
       const myClanId = state.clan ? state.clan.id : null;
       const seen = new Set();
       const myStatCounts = {};
+      const myIds = new Set((state.planets || []).map(mp => mp && mp.id).filter(Boolean));
       const all = [...(state.planets || []), ...(state.galaxyTargets || [])];
       all.forEach(p => {
         if (!p || !p.isBonus || !p.bonusStat || seen.has(p.id)) return;
         if (p.bonusExpiresAt && now >= p.bonusExpiresAt) return;
-        const ownedByMe = (state.planets || []).some(mp => mp.id === p.id);
+        const ownedByMe = myIds.has(p.id);
         const ownedByClan = Boolean(myClanId && p.bonusClanId === myClanId);
         if (ownedByMe) {
           seen.add(p.id);
@@ -2595,12 +2629,12 @@
       return res;
     }
     const __IG_BUFF_PILL_META = {
-      attack: { icon: '⚔️', lbl: 'к атаке', cls: 'text-rose-200 border-rose-300/45 bg-rose-950/75' },
-      defense: { icon: '🛡️', lbl: 'к защите', cls: 'text-sky-200 border-sky-300/45 bg-sky-950/75' },
-      production: { icon: '⚙️', lbl: 'к добыче', cls: 'text-amber-200 border-amber-300/45 bg-amber-950/75' },
-      speed: { icon: '⚡', lbl: 'к скорости', cls: 'text-cyan-200 border-cyan-300/45 bg-cyan-950/75' },
-      lootAttack: { icon: '💰', lbl: 'добыча (атк)', cls: 'text-emerald-200 border-emerald-300/45 bg-emerald-950/75' },
-      lootDefense: { icon: '🏰', lbl: 'добыча (защ)', cls: 'text-indigo-200 border-indigo-300/45 bg-indigo-950/75' }
+      attack: { icon: '⚔️', lbl: 'Атака', cls: 'text-rose-200 border-rose-300/45 bg-rose-950/75' },
+      defense: { icon: '🛡️', lbl: 'Защита', cls: 'text-sky-200 border-sky-300/45 bg-sky-950/75' },
+      production: { icon: '🚀', lbl: 'Мобилизация', cls: 'text-amber-200 border-amber-300/45 bg-amber-950/75' },
+      speed: { icon: '⚡', lbl: 'Скорость', cls: 'text-cyan-200 border-cyan-300/45 bg-cyan-950/75' },
+      lootAttack: { icon: '🌾', lbl: 'Фермерство', cls: 'text-emerald-200 border-emerald-300/45 bg-emerald-950/75' },
+      lootDefense: { icon: '🌾', lbl: 'Фермерство', cls: 'text-emerald-200 border-emerald-300/45 bg-emerald-950/75' }
     };
     let __igLastBuffBarSig = '';
     function renderHudBuffPlanetsBarHtml() {
@@ -2612,7 +2646,7 @@
         const m = __IG_BUFF_PILL_META[k] || { icon: '★', lbl: k, cls: 'text-white border-white/50 bg-slate-900/80' };
         const cnt = bp.counts[k] || 0;
         const cntTxt = cnt > 1 ? ` <span class="opacity-75 text-[9px]">(${cnt}/${BONUS_MAX_PER_STAT})</span>` : '';
-        return `<span class="px-2 py-0.5 rounded-full border ${m.cls} text-[10px] font-extrabold tabular-nums whitespace-nowrap shadow-md backdrop-blur-sm">${m.icon} +${bp[k]}% ${m.lbl}${cntTxt}</span>`;
+        return `<span class="px-2 py-0.5 rounded-full border ${m.cls} text-[10px] font-extrabold tabular-nums whitespace-nowrap shadow-md backdrop-blur-sm">${m.icon} ${m.lbl} +${bp[k]}%${cntTxt}</span>`;
       }).join('');
     }
     function syncHudBuffPlanetsBar() {
@@ -3963,7 +3997,7 @@
           bonusExpiresAt: target.isBonus ? target.bonusExpiresAt : null,
           bonusClanId: target.isBonus && state.clan ? state.clan.id : null
         });
-        if (typeof syncHudBuffPlanetsBar === 'function') syncHudBuffPlanetsBar();
+        if (typeof syncHudBuffPlanetsBar === 'function') { __igLastBuffBarSig = ''; syncHudBuffPlanetsBar(); }
 
         const _vXpTag = _vXpMult === 2 ? ' (×2 опыт!)' : (_vXpMult === 0 ? ' (враг слабее ×2 — 0 опыта)' : ' (×1)');
         logEvent('victory', `ПОБЕДА! Захвачена планета ${target.name} (ур. ${target.level}).${_vXpTag}`, {
@@ -6205,7 +6239,7 @@
                     </button>
                     <button type="button" data-planet-info="${sel.id}" class="absolute -top-2.5 -left-2.5 px-1.5 h-6 rounded-full bg-sky-600 hover:bg-sky-500 border border-sky-200 text-white text-[10px] font-black flex items-center justify-center z-10 shadow-lg transition" title="Полная информация о планете">ℹ️ Инфа</button>
                     <div class="text-[9px] font-bold uppercase tracking-widest ${sel.isBonus ? 'text-white' : 'text-lime-300'} mb-0.5">${sel.isBonus ? `★ Бафф планета • Владелец: ${state.playerName || 'Вы'}` : (sel.isCapital ? '👑 Столица' : 'Ваша планета')}</div>
-                    <h3 data-no-i18n class="text-base sm:text-lg font-black text-amber-200 tracking-wide truncate max-w-[160px] sm:max-w-[210px] mx-auto uppercase">${sel.name}</h3>
+                    <h3 data-no-i18n class="text-base sm:text-lg font-black text-amber-200 tracking-wide truncate max-w-[195px] sm:max-w-[245px] mx-auto uppercase">${sel.isBonus ? `${sel.name} <span class="text-white">+${sel.bonusValue || 0}%</span>` : sel.name}</h3>
                     <div class="text-[11px] sm:text-xs font-bold text-slate-200 tabular-nums mt-0.5">
                       Ур. <span class="text-amber-300">${sel.level}</span> <span class="text-slate-500">|</span> <span class="text-lime-300">${fmtNum(sel.fleet)}</span> кор.
                     </div>
@@ -6262,13 +6296,13 @@
                     </div>
 
                     <div class="text-[9px] font-bold uppercase tracking-wider text-amber-200/85 truncate max-w-[160px] mx-auto">${ownerLabel}</div>
-                    <h3 data-no-i18n class="text-sm sm:text-base font-black text-amber-100 tracking-wide uppercase truncate max-w-[165px] mx-auto leading-tight">${sel.name}</h3>
+                    <h3 data-no-i18n class="text-sm sm:text-base font-black text-amber-100 tracking-wide uppercase truncate max-w-[210px] mx-auto leading-tight">${sel.isBonus ? `${sel.name} <span class="text-white">+${sel.bonusValue || 0}%</span>` : sel.name}</h3>
                     <div class="text-[11px] font-bold text-slate-200 tabular-nums mt-0.5">
                       Ур. <span class="text-amber-300">${sel.level}</span> <span class="text-slate-500">|</span> <span class="${sel.isBlackHole ? 'text-purple-300' : 'text-cyan-200'}">${powerTxt}</span>
                     </div>
                     <div class="text-[9.5px] font-mono text-amber-200/75 mt-0.5">X: ${Math.round((getWorldPos(sel).x) || 0)} &nbsp;Y: ${Math.round((getWorldPos(sel).z) || 0)}</div>
                     ${sel.isCapital ? `<div class="mt-1 px-2 py-0.5 rounded-full text-[9px] font-extrabold bg-amber-500/20 border border-amber-400/50 text-amber-200 inline-block">🛡️ Столица • Защита</div>` : ''}
-                    ${sel.isBonus ? `<div class="mt-0.5 text-[9px] font-bold text-white">★ +${sel.bonusValue}% ${BONUS_STAT_LABELS[sel.bonusStat] || sel.bonusStat}</div>` : ''}
+
                   </div>
 
                   ${sel.isCapital ? '' : `
@@ -7414,7 +7448,7 @@
           depthWrite: false
         });
         allNodes.forEach(n => {
-          if (!n.isMine) return;
+          if (!n.isMine || n.isBonus) return;
           const wp = getWorldPos(n);
           const isTerra = n.id === 'terra-1';
           const baseRad = isTerra ? 3.8 : (n.isBonus ? (1.15 + (n.level || 1) * 0.22) : (n.isCapital ? 3.1 : (2.55 + Math.min(8, n.level) * 0.08)));
@@ -7537,7 +7571,7 @@
           const timeTxt = n.bonusExpiresAt ? fmtDuration(leftSec) : '';
           lbl.innerHTML = isOwned
             ? `<div class="leading-tight text-center"><div class="text-[9px] text-amber-200 font-extrabold">Владелец: ${ownerTxt}</div><div class="text-[9px] text-white font-bold">★ +${n.bonusValue || 0}%${timeTxt ? ` • <span data-bonus-exp="${n.bonusExpiresAt}">⏱ ${timeTxt}</span>` : ''}</div></div>`
-            : `<div class="leading-tight text-center"><div>★ ${n.name} · ${n.level}</div>${timeTxt ? `<div class="text-[8.5px] text-sky-200" data-bonus-exp="${n.bonusExpiresAt}">⏱ ${timeTxt}</div>` : ''}</div>`;
+            : `<div class="leading-tight text-center"><div>${n.name} +${n.bonusValue || 0}%</div>${timeTxt ? `<div class="text-[8.5px] text-sky-200" data-bonus-exp="${n.bonusExpiresAt}">⏱ ${timeTxt}</div>` : ''}</div>`;
         } else {
           lbl.textContent = `${n.isCapital ? '👑 ' : ''}${n.name} · ${n.level}`;
         }
@@ -10415,14 +10449,14 @@
     // BONUS PLANETS (3-4 per galaxy, 2x size, vivid blue, 5h respawn)
     // =========================================================================
     const BONUS_PLANET_DURATION_MS = 5 * 60 * 60 * 1000;
-    const BONUS_STAT_KEYS = ['attack', 'defense', 'production', 'speed', 'lootAttack', 'lootDefense'];
+    const BONUS_STAT_KEYS = ['attack', 'defense', 'production', 'speed', 'lootAttack'];
     const BONUS_STAT_LABELS = {
       attack: 'Атака',
       defense: 'Защита',
-      production: 'Добыча',
+      production: 'Мобилизация',
       speed: 'Скорость',
-      lootAttack: 'Добыча (атака)',
-      lootDefense: 'Добыча (защита)'
+      lootAttack: 'Фермерство',
+      lootDefense: 'Фермерство'
     };
 
     function ensureBonusPlanets() {
@@ -10501,7 +10535,7 @@
             system: `Галактика ${g}`,
             galaxyId: g,
             level: 3 + Math.floor(Math.random() * 4),
-            fleet: 35 + Math.floor(Math.random() * 45),
+            fleet: 0,
             owner: 'neutral',
             ownerName: 'Бафф планета',
             isCapital: false,
