@@ -1941,8 +1941,12 @@
         }
       }
       if (typeof spawnPirates === 'function') spawnPirates();
-      (state.galaxyTargets || []).forEach(t => { if (t && t.isBonus) t.ownerName = 'Бафф планета'; });
-      (state.planets || []).forEach(p => { if (p && p.isBonus) p.ownerName = 'Бафф планета'; });
+      (state.galaxyTargets || []).forEach(t => {
+        if (t && t.isBonus && (!t.owner || t.owner === 'neutral')) t.ownerName = 'Бафф планета';
+      });
+      (state.planets || []).forEach(p => {
+        if (p && p.isBonus) p.ownerName = state.playerName || 'Вы';
+      });
       // Multi-pass per-galaxy de-overlap so black holes, pirates, bonus planets & regular planets never sit on top of each other
       (function deoverlapGalaxies() {
         const gCount = typeof GALAXY_COUNT !== 'undefined' ? GALAXY_COUNT : 30;
@@ -3950,8 +3954,16 @@
           x3: target.x3,
           y3: target.y3,
           z3: target.z3,
-          theme: target.theme
+          theme: target.theme,
+          owner: 'player',
+          ownerName: state.playerName || 'Вы',
+          isBonus: Boolean(target.isBonus),
+          bonusStat: target.isBonus ? target.bonusStat : null,
+          bonusValue: target.isBonus ? (Number(target.bonusValue) || 0) : 0,
+          bonusExpiresAt: target.isBonus ? target.bonusExpiresAt : null,
+          bonusClanId: target.isBonus && state.clan ? state.clan.id : null
         });
+        if (typeof syncHudBuffPlanetsBar === 'function') syncHudBuffPlanetsBar();
 
         const _vXpTag = _vXpMult === 2 ? ' (×2 опыт!)' : (_vXpMult === 0 ? ' (враг слабее ×2 — 0 опыта)' : ' (×1)');
         logEvent('victory', `ПОБЕДА! Захвачена планета ${target.name} (ур. ${target.level}).${_vXpTag}`, {
@@ -5008,6 +5020,11 @@
       const gc = document.getElementById('g3d-hud-crystals');
       if (gc) gc.textContent = fmtNum(state.crystals);
       syncHudBuffPlanetsBar();
+      const _nowMs = Date.now();
+      document.querySelectorAll('[data-bonus-exp]').forEach(el => {
+        const exp = Number(el.dataset.bonusExp) || 0;
+        if (exp > 0) el.textContent = '⏱ ' + fmtDuration(Math.max(0, Math.round((exp - _nowMs) / 1000)));
+      });
       syncSelectedUpgradeUI();
     }
     function syncSelectedUpgradeUI() {
@@ -6187,11 +6204,12 @@
                       <i data-lucide="share-2" class="w-3.5 h-3.5"></i>
                     </button>
                     <button type="button" data-planet-info="${sel.id}" class="absolute -top-2.5 -left-2.5 px-1.5 h-6 rounded-full bg-sky-600 hover:bg-sky-500 border border-sky-200 text-white text-[10px] font-black flex items-center justify-center z-10 shadow-lg transition" title="Полная информация о планете">ℹ️ Инфа</button>
-                    <div class="text-[9px] font-bold uppercase tracking-widest text-lime-300 mb-0.5">${sel.isCapital ? '👑 Столица' : 'Ваша планета'}</div>
+                    <div class="text-[9px] font-bold uppercase tracking-widest ${sel.isBonus ? 'text-white' : 'text-lime-300'} mb-0.5">${sel.isBonus ? `★ Бафф планета • Владелец: ${state.playerName || 'Вы'}` : (sel.isCapital ? '👑 Столица' : 'Ваша планета')}</div>
                     <h3 data-no-i18n class="text-base sm:text-lg font-black text-amber-200 tracking-wide truncate max-w-[160px] sm:max-w-[210px] mx-auto uppercase">${sel.name}</h3>
                     <div class="text-[11px] sm:text-xs font-bold text-slate-200 tabular-nums mt-0.5">
                       Ур. <span class="text-amber-300">${sel.level}</span> <span class="text-slate-500">|</span> <span class="text-lime-300">${fmtNum(sel.fleet)}</span> кор.
                     </div>
+                    ${sel.isBonus ? `<div class="mt-0.5 text-[10px] font-extrabold text-white">★ +${sel.bonusValue || 0}% ${(typeof BONUS_STAT_LABELS !== 'undefined' && BONUS_STAT_LABELS[sel.bonusStat]) || sel.bonusStat || ''}${sel.bonusExpiresAt ? ` <span class="text-sky-200 font-semibold" data-bonus-exp="${sel.bonusExpiresAt}">• ⏱ ${fmtDuration(Math.max(0, (sel.bonusExpiresAt - Date.now()) / 1000))}</span>` : ''}</div>` : ''}
                     <div class="text-[9.5px] font-mono text-amber-200/75 mt-0.5">X: ${Math.round((getWorldPos(sel).x) || 0)} &nbsp;Y: ${Math.round((getWorldPos(sel).z) || 0)}</div>
                   </div>
 
@@ -7001,8 +7019,8 @@
         const calcNodeRad = (n) => {
           if (n.isBlackHole) return Math.min(9.5, 6.2 + Math.min(12, n.level || 1) * 0.26) + 2.5;
           if (n.id === 'terra-1') return 4.6;
-          if (n.isMine) return n.isCapital ? 4.0 : (2.65 + Math.min(8, n.level || 1) * 0.08);
           if (n.isBonus || n.owner === 'pirate') return (1.15 + (n.level || 1) * 0.22) * 2.0;
+          if (n.isMine) return n.isCapital ? 4.0 : (2.65 + Math.min(8, n.level || 1) * 0.08);
           if (n.owner === 'neutral') return 2.85 + Math.min(8, n.level || 1) * 0.08;
           return 1.15 + (n.level || 1) * 0.22;
         };
@@ -7104,11 +7122,13 @@
           const isTerra = n.id === 'terra-1';
           const baseRad = isTerra
             ? 3.8
-            : (n.isMine
-              ? (n.isCapital ? 3.1 : (2.55 + Math.min(8, n.level) * 0.08))
-              : ((n.owner === 'neutral' && !n.isBonus && !n.isBlackHole)
-                ? (2.75 + Math.min(8, n.level || 1) * 0.08)
-                : (1.15 + n.level * 0.22)));
+            : ((n.isBonus || n.owner === 'pirate')
+              ? (1.15 + (n.level || 1) * 0.22)
+              : (n.isMine
+                ? (n.isCapital ? 3.1 : (2.55 + Math.min(8, n.level || 1) * 0.08))
+                : ((n.owner === 'neutral' && !n.isBlackHole)
+                  ? (2.75 + Math.min(8, n.level || 1) * 0.08)
+                  : (1.15 + (n.level || 1) * 0.22))));
           const radius = n.isBlackHole
             ? Math.min(9.5, 6.2 + Math.min(12, n.level) * 0.26) // Sleek normalized black hole size matching planets
             : ((n.isBonus || n.owner === 'pirate') ? baseRad * 2.0 : baseRad);
@@ -7397,7 +7417,7 @@
           if (!n.isMine) return;
           const wp = getWorldPos(n);
           const isTerra = n.id === 'terra-1';
-          const baseRad = isTerra ? 3.8 : (n.isCapital ? 3.1 : (2.55 + Math.min(8, n.level) * 0.08));
+          const baseRad = isTerra ? 3.8 : (n.isBonus ? (1.15 + (n.level || 1) * 0.22) : (n.isCapital ? 3.1 : (2.55 + Math.min(8, n.level) * 0.08)));
           const r = (n.isBonus || n.isBlackHole) ? baseRad * 2.0 : baseRad;
           const bub = new THREE.Mesh(shGeo, shMat);
           bub.position.set(wp.x, wp.y, wp.z);
@@ -7418,11 +7438,13 @@
         const wp = getWorldPos(n);
         const radius = n.id === 'terra-1'
           ? 3.8
-          : (n.isMine
-            ? (n.isCapital ? 3.1 : (2.55 + Math.min(8, n.level || 1) * 0.08))
-            : ((n.owner === 'neutral' && !n.isBonus && !n.isBlackHole)
-              ? (2.75 + Math.min(8, n.level || 1) * 0.08)
-              : ((n.isBonus || n.owner === 'pirate') ? (1.15 + n.level * 0.22) * 2.0 : (1.15 + n.level * 0.22))));
+          : ((n.isBonus || n.owner === 'pirate')
+            ? (1.15 + (n.level || 1) * 0.22) * 2.0
+            : (n.isMine
+              ? (n.isCapital ? 3.1 : (2.55 + Math.min(8, n.level || 1) * 0.08))
+              : ((n.owner === 'neutral' && !n.isBlackHole)
+                ? (2.75 + Math.min(8, n.level || 1) * 0.08)
+                : (1.15 + (n.level || 1) * 0.22))));
         const st = getThreatStyle(n);
         const isMyCap = Boolean(n.isMine && n.isCapital);
         const mat = isMyCap
@@ -7488,12 +7510,12 @@
       state.planets.forEach(p => labelIds.add(p.id));
       if (selNode) labelIds.add(selNode.id);
       state.flights.forEach(f => labelIds.add(f.targetId));
-      state.galaxyTargets.filter(t => t.isCapital).slice(0, 12).forEach(t => labelIds.add(t.id));
+      state.galaxyTargets.filter(t => t.isCapital || (t.isBonus && t.owner && t.owner !== 'neutral')).slice(0, 40).forEach(t => labelIds.add(t.id));
 
       allNodes.forEach(n => {
         if (!labelIds.has(n.id)) return;
         const wp = getWorldPos(n);
-        const radius = n.id === 'terra-1' ? 3.8 : (n.isMine ? 2.1 + n.level * 0.25 : (1.15 + n.level * 0.25));
+        const radius = n.id === 'terra-1' ? 3.8 : ((n.isBonus || n.owner === 'pirate') ? (1.15 + (n.level || 1) * 0.22) * 2.0 : (n.isMine ? 2.1 + n.level * 0.25 : (1.15 + n.level * 0.25)));
         const st = getThreatStyle(n);
         const isSel = n.id === selectedGalaxyPlanetId;
         const isMyCap = Boolean(n.isMine && n.isCapital);
@@ -7508,7 +7530,17 @@
               : st.lbl + (n.isMine ? ' z-10' : ''))
         }`;
         lbl.setAttribute('data-no-i18n', '1');
-        lbl.textContent = `${n.isCapital ? '👑 ' : ''}${n.name} · ${n.level}`;
+        if (n.isBonus) {
+          const isOwned = Boolean(n.isMine || (n.owner && n.owner !== 'neutral'));
+          const ownerTxt = n.isMine ? (state.playerName || 'Вы') : (n.ownerName || 'Свободна');
+          const leftSec = n.bonusExpiresAt ? Math.max(0, Math.round((n.bonusExpiresAt - Date.now()) / 1000)) : 0;
+          const timeTxt = n.bonusExpiresAt ? fmtDuration(leftSec) : '';
+          lbl.innerHTML = isOwned
+            ? `<div class="leading-tight text-center"><div class="text-[9px] text-amber-200 font-extrabold">Владелец: ${ownerTxt}</div><div class="text-[9px] text-white font-bold">★ +${n.bonusValue || 0}%${timeTxt ? ` • <span data-bonus-exp="${n.bonusExpiresAt}">⏱ ${timeTxt}</span>` : ''}</div></div>`
+            : `<div class="leading-tight text-center"><div>★ ${n.name} · ${n.level}</div>${timeTxt ? `<div class="text-[8.5px] text-sky-200" data-bonus-exp="${n.bonusExpiresAt}">⏱ ${timeTxt}</div>` : ''}</div>`;
+        } else {
+          lbl.textContent = `${n.isCapital ? '👑 ' : ''}${n.name} · ${n.level}`;
+        }
         lbl.addEventListener('click', (ev) => {
           ev.stopPropagation();
           handleGalaxyPlanetSelect(n.id);
