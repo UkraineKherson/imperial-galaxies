@@ -429,7 +429,8 @@
       talents: [
         { id: 'attack',      name: 'Военная мощь',       category: 'attack',      icon: 'swords',     color: 'text-rose-400',    border: 'border-rose-400/35',    bg: 'from-rose-950/55 to-space-900/90',    bonusPerRank: 5, maxRank: Infinity, desc: 'Увеличивает атаку всего флота на +5% за ранг (без ограничений).' },
         { id: 'defense',     name: 'Железная оборона',   category: 'defense',     icon: 'shield',     color: 'text-sky-400',     border: 'border-sky-400/35',     bg: 'from-sky-950/55 to-space-900/90',     bonusPerRank: 5, maxRank: Infinity, desc: 'Снижает потери кораблей в боях на +5% эффективности защиты за ранг (без ограничений).' },
-        { id: 'production',  name: 'Индустрия верфей',   category: 'production',  icon: 'factory',    color: 'text-amber-400',   border: 'border-amber-400/35',   bg: 'from-amber-950/55 to-space-900/90',   bonusPerRank: 6, maxRank: Infinity, desc: 'Увеличивает добычу обломков и производство флота на +6% за ранг (без ограничений).' },
+        { id: 'production',   name: 'Индустрия верфей',   category: 'production',   icon: 'factory',    color: 'text-amber-400',   border: 'border-amber-400/35',   bg: 'from-amber-950/55 to-space-900/90',   bonusPerRank: 6, maxRank: Infinity, desc: 'Увеличивает выработку обломков на +6% за ранг (без ограничений).' },
+        { id: 'mobilization', name: 'Мобилизация',        category: 'mobilization', icon: 'rocket',     color: 'text-cyan-400',    border: 'border-cyan-400/35',    bg: 'from-cyan-950/55 to-space-900/90',    bonusPerRank: 6, maxRank: Infinity, desc: 'Увеличивает производство флота на +6% за ранг (без ограничений).' },
         { id: 'speed',       name: 'Гиперпрыжок',        category: 'speed',       icon: 'wind',       color: 'text-cyan-400',    border: 'border-cyan-400/35',    bg: 'from-cyan-950/55 to-space-900/90',    bonusPerRank: 6, maxRank: Infinity, desc: 'Увеличивает скорость полёта флота между планетами на +6% за ранг (без ограничений).' },
         { id: 'lootDefense', name: 'Сбор в обороне',     category: 'lootDefense', icon: 'shield-plus',color: 'text-emerald-400', border: 'border-emerald-400/35', bg: 'from-emerald-950/55 to-space-900/90', bonusPerRank: 8, maxRank: Infinity, desc: 'Увеличивает обломки от уничтоженных врагов при защите ваших планет на +8% за ранг (без ограничений).' },
         { id: 'lootAttack',  name: 'Мародёрство атаки',  category: 'lootAttack',  icon: 'flame',      color: 'text-orange-400',  border: 'border-orange-400/35',  bg: 'from-orange-950/55 to-space-900/90',  bonusPerRank: 8, maxRank: Infinity, desc: 'Увеличивает обломки при атаке и захвате чужих или нейтральных планет на +8% за ранг (без ограничений).' },
@@ -652,16 +653,14 @@
 
     // Helpers for scaling beyond level 10
     function getLevelProduction(level) {
-      const l = Math.max(1, Math.floor(level || 1));
-      const scrap = +Math.pow(1.2, l - 1).toFixed(3);
-      if (GAME_CONFIG.levelProduction[l]) {
-        return { scrap, fleet: GAME_CONFIG.levelProduction[l].fleet };
-      }
-      const base = GAME_CONFIG.levelProduction[10];
-      const extra = l - 10;
+      const l = Math.max(1, Math.floor(Number(level) || 1));
+      // Per-hour curves matching screenshot exactly:
+      // Fleet/h: 2,000 * 1.088940^(l-1)  |  Scrap/h: 5,700 * 1.092540^(l-1)
+      const fleetPerHour = 2000 * Math.pow(1.088940, l - 1);
+      const scrapPerHour = 5700 * Math.pow(1.092540, l - 1);
       return {
-        scrap,
-        fleet: Math.round(base.fleet + extra * 6 + Math.pow(extra, 1.3) * 1.5)
+        scrap: scrapPerHour / 3600,
+        fleet: fleetPerHour / 3600
       };
     }
     // =========================================================================
@@ -759,9 +758,8 @@
     }
 
     function getUpgradeCost(level) {
-      if (GAME_CONFIG.levelUpgradeCosts[level]) return GAME_CONFIG.levelUpgradeCosts[level];
-      const base = GAME_CONFIG.levelUpgradeCosts[10];
-      return Math.round(base * Math.pow(1.55, level - 10));
+      const lv = Math.max(1, Math.floor(Number(level) || 1));
+      return Math.max(1, Math.round(20 * Math.pow(1.193202, lv - 1)));
     }
 
     // =========================================================================
@@ -801,7 +799,75 @@
       launch()  { this.tone(180, 0.35, 'sawtooth', 0.06, 520); },
       loot()    { [523, 659, 784, 1046].forEach((f, i) => setTimeout(() => this.tone(f, 0.16, 'triangle', 0.08), i * 70)); },
       victory() { [392, 523, 659, 784].forEach((f, i) => setTimeout(() => this.tone(f, 0.22, 'sine', 0.09), i * 85)); },
-      defeat()  { this.tone(240, 0.3, 'sawtooth', 0.06, 130); setTimeout(() => this.tone(160, 0.35, 'sawtooth', 0.05, 95), 160); }
+      defeat()  { this.tone(240, 0.3, 'sawtooth', 0.06, 130); setTimeout(() => this.tone(160, 0.35, 'sawtooth', 0.05, 95), 160); },
+      _files: {},
+      _timers: {},
+      playFile(url, opts = {}) {
+        if (this.muted) return;
+        const vol = typeof opts.volume === 'number' ? opts.volume : 0.72;
+        const maxSec = Number(opts.maxSeconds) || 0;
+        const fadeSec = Number(opts.fadeOutSec) || 0.35;
+        try {
+          let aud = this._files[url];
+          if (!aud) {
+            aud = new Audio(url);
+            aud.preload = 'auto';
+            this._files[url] = aud;
+          }
+          if (this._timers[url]) {
+            this._timers[url].forEach(id => clearTimeout(id));
+            this._timers[url] = [];
+          }
+          aud.pause();
+          aud.currentTime = 0;
+          aud.volume = vol;
+          const p = aud.play();
+          if (p && typeof p.catch === 'function') {
+            p.catch(() => { if (typeof opts.fallback === 'function') opts.fallback(); });
+          }
+          if (maxSec > 0) {
+            const timers = [];
+            const fadeStartMs = Math.max(0, (maxSec - fadeSec) * 1000);
+            const steps = 6;
+            for (let s = 1; s <= steps; s++) {
+              timers.push(setTimeout(() => {
+                aud.volume = Math.max(0, vol * (1 - s / steps));
+              }, fadeStartMs + (fadeSec * 1000 * s) / steps));
+            }
+            timers.push(setTimeout(() => {
+              aud.pause();
+              aud.currentTime = 0;
+              aud.volume = vol;
+            }, maxSec * 1000));
+            this._timers[url] = timers;
+          }
+        } catch (e) {
+          if (typeof opts.fallback === 'function') opts.fallback();
+        }
+      },
+      // Атака на меня: Mixkit "Sound alert in hall" — строго первые 3 секунды
+      incomingAttack() {
+        this.playFile('/audio/attack_alert.mp3', {
+          volume: 0.78,
+          maxSeconds: 3.0,
+          fadeOutSec: 0.35,
+          fallback: () => this.tone(180, 0.45, 'sawtooth', 0.08, 120)
+        });
+      },
+      // Начало разведки: Mixkit "Sci Fi confirmation"
+      scoutLaunch() {
+        this.playFile('/audio/scout_confirm.mp3', {
+          volume: 0.65,
+          fallback: () => this.launch()
+        });
+      },
+      // Начало сбора / переброски
+      collectLaunch() {
+        this.playFile('/audio/collect_fleet.mp3', {
+          volume: 0.65,
+          fallback: () => this.launch()
+        });
+      }
     };
 
     // =========================================================================
@@ -978,10 +1044,38 @@
     // =========================================================================
     // 2.8. RATING FORMULA (Exact spec) & SMART DEVELOPING BOTS (max 20 planets)
     // =========================================================================
+    const PLANET_POWER_ANCHORS = [
+      [1, 20],
+      [10, 56],
+      [20, 173],
+      [30, 624],
+      [40, 2250],
+      [50, 8120],
+      [60, 29300],
+      [70, 105700],
+      [80, 313850],
+      [90, 1170000],
+      [100, 4480000],
+      [110, 18400000],
+      [120, 68210000],
+      [130, 271820000],
+      [140, 1090000000],
+    ];
     function calcPlanetRating(level) {
-      // L1 = 0.5; each next level scales by +0.5× (0.5 * 1.5^(level-1))
-      return GAME_CONFIG.ratingPlanetBase * Math.pow(1.5, Math.max(0, (level || 1) - 1));
+      const lv = Math.max(1, Number(level) || 1);
+      if (lv <= 1) return PLANET_POWER_ANCHORS[0][1];
+      for (let i = 1; i < PLANET_POWER_ANCHORS.length; i++) {
+        const [l0, v0] = PLANET_POWER_ANCHORS[i - 1];
+        const [l1, v1] = PLANET_POWER_ANCHORS[i];
+        if (lv <= l1) {
+          const t = (lv - l0) / (l1 - l0);
+          return Math.round(v0 * Math.pow(v1 / v0, t));
+        }
+      }
+      const [lastL, lastV] = PLANET_POWER_ANCHORS[PLANET_POWER_ANCHORS.length - 1];
+      return Math.round(lastV * Math.pow(1.14899, lv - lastL));
     }
+    window.getPlanetPower = calcPlanetRating;
 
     function calcEntityRating(fleetCount, planetsList, scrapSpent) {
       const fleetPts = (Number(fleetCount) || 0) * GAME_CONFIG.ratingFleetMult;
@@ -1240,7 +1334,7 @@
         });
       });
       logEvent('fleet', `Автосбор на ${dest.name}: отправлено ${fmtNum(totalSent)} кор. с ${sources.length} ближайших планет.`);
-      SoundFX.launch();
+      SoundFX.collectLaunch();
       showToast(`Автосбор на ${dest.name}`, `Вылетело ${fmtNum(totalSent)} кор. с ${sources.length} ближайших планет.`, 'green');
       saveState();
       updateHeader();
@@ -1449,6 +1543,7 @@
             startedAt: now,
             arrivesAt: now + (dur * 1000) / simSpeed
           });
+            if (typeof SoundFX !== 'undefined' && SoundFX.incomingAttack) SoundFX.incomingAttack();
         }
       });
     }
@@ -1621,7 +1716,7 @@
         emperorXp: 0,
         talentPoints: 0,
         neutralCaptureQuota: { count: 0, resetAt: now + GAME_CONFIG.neutralResetMs },
-        talents: { attack: 0, defense: 0, production: 0, speed: 0, lootDefense: 0, lootAttack: 0, recallFleet: 0 },
+        talents: { attack: 0, defense: 0, production: 0, mobilization: 0, speed: 0, lootDefense: 0, lootAttack: 0, recallFleet: 0 },
         stats: {
           wins: 0,
           losses: 0,
@@ -1796,7 +1891,7 @@
       state.emperorLevel = Math.max(1, Math.floor(Number(state.emperorLevel) || 1));
       state.emperorXp = Math.max(0, Math.floor(Number(state.emperorXp) || 0));
       state.talentPoints = Math.max(0, Math.floor(Number(state.talentPoints) || 0));
-      state.talents = Object.assign({ attack: 0, defense: 0, production: 0, speed: 0, lootDefense: 0, lootAttack: 0, recallFleet: 0 }, state.talents || {});
+      state.talents = Object.assign({ attack: 0, defense: 0, production: 0, mobilization: 0, speed: 0, lootDefense: 0, lootAttack: 0, recallFleet: 0 }, state.talents || {});
       if (!state.stats.totalScrapSpentOnUpgrades) state.stats.totalScrapSpentOnUpgrades = 0;
       if (!Array.isArray(state.bots)) state.bots = [];
       // Keep non-bot targets neutral (preserve pirates!)
@@ -2061,7 +2156,7 @@
       })();
       state.planets.forEach((p, idx) => {
         if (typeof p.x3 !== 'number') {
-          if (p.id === 'terra-1') { p.x3 = 0; p.y3 = 0; p.z3 = 0; }
+          if (p.id === 'terra-1') { const _ta = Math.random() * Math.PI * 2; const _td = 68 + Math.random() * 125; p.x3 = +(Math.cos(_ta) * _td).toFixed(2); p.y3 = 0; p.z3 = +(Math.sin(_ta) * _td * 0.85).toFixed(2); }
           else {
             const ang = (idx / Math.max(1, state.planets.length)) * Math.PI * 2;
             p.x3 = +(Math.cos(ang) * 18).toFixed(2);
@@ -2075,14 +2170,27 @@
     if (typeof syncHudBuffPlanetsBar === 'function') syncHudBuffPlanetsBar();
 
     // Formatting utilities
+    function fmtPower(n) {
+      const val = Number(n) || 0;
+      const neg = val < 0 ? '-' : '';
+      const a = Math.abs(val);
+      const trunc1 = (x) => (Math.floor(x * 10 + 1e-9) / 10).toFixed(1).replace(/\.0$/, '');
+      if (a >= 1e12) return neg + trunc1(a / 1e12) + 'т';
+      if (a >= 1e9) return neg + trunc1(a / 1e9) + 'г';
+      if (a >= 1e6) return neg + trunc1(a / 1e6) + 'м';
+      if (a >= 1000) return neg + trunc1(a / 1e3) + 'к';
+      return neg + Math.floor(a).toLocaleString('ru-RU');
+    }
+    window.fmtPower = fmtPower;
     function fmtNum(n) {
       n = Math.floor(Number(n) || 0);
       const neg = n < 0 ? '-' : '';
       const a = Math.abs(n);
-      if (a >= 1e12) return neg + (a / 1e12).toFixed(2).replace(/\.?0+$/, '') + 'Т';
-      if (a >= 1e9) return neg + (a / 1e9).toFixed(2).replace(/\.?0+$/, '') + 'г';
-      if (a >= 1e6) return neg + (a / 1e6).toFixed(2).replace(/\.?0+$/, '') + 'м';
-      if (a >= 10000) return neg + (a / 1e3).toFixed(1).replace(/\.0$/, '') + 'к';
+      const trunc1 = (x) => (Math.floor(x * 10 + 1e-9) / 10).toFixed(1).replace(/\.0$/, '');
+      if (a >= 1e12) return neg + trunc1(a / 1e12) + 'т';
+      if (a >= 1e9) return neg + trunc1(a / 1e9) + 'г';
+      if (a >= 1e6) return neg + trunc1(a / 1e6) + 'м';
+      if (a >= 10000) return neg + trunc1(a / 1e3) + 'к';
       return n.toLocaleString('ru-RU');
     }
     function fmtDuration(sec) {
@@ -2576,7 +2684,7 @@
       return Math.round(GAME_CONFIG.xpBaseForLevel1 * Math.pow(GAME_CONFIG.xpGrowthFactor, Math.max(0, level - 1)));
     }
     function getTalentBonuses() {
-      const res = { attack: 0, defense: 0, production: 0, speed: 0, lootDefense: 0, lootAttack: 0 };
+      const res = { attack: 0, defense: 0, production: 0, mobilization: 0, speed: 0, lootDefense: 0, lootAttack: 0 };
       GAME_CONFIG.talents.forEach(t => {
         const rank = Math.max(0, Number(state.talents?.[t.id]) || 0);
         res[t.category] = (res[t.category] || 0) + rank * t.bonusPerRank;
@@ -2665,11 +2773,12 @@
       const rad = typeof getActiveRadiationBuffs === 'function' ? getActiveRadiationBuffs() : { attack: 0, defense: 0, production: 0, speed: 0 };
       const atk = getEquippedBonus('attack') + tb.attack + bp.attack + rad.attack;
       const def = getEquippedBonus('defense') + tb.defense + bp.defense + rad.defense;
-      const prod = getEquippedBonus('production') + tb.production + bp.production + rad.production;
+      const prod = getEquippedBonus('production') + tb.production + (rad.production || 0);
+      const mob = (tb.mobilization || 0) + (bp.production || 0) + (rad.production || 0);
       const spd = getEquippedBonus('speed') + tb.speed + bp.speed + rad.speed;
       const lootDefense = (tb.lootDefense || 0) + bp.lootDefense;
       const lootAttack = (tb.lootAttack || 0) + bp.lootAttack;
-      return { attack: atk, defense: def, production: prod, speed: spd, lootDefense, lootAttack, talents: tb, bonusPlanets: bp };
+      return { attack: atk, defense: def, production: prod, mobilization: mob, speed: spd, lootDefense, lootAttack, talents: tb, bonusPlanets: bp };
     }
     function rollItemOfRarity(rarityId, sourceLabel = 'Артефакт') {
       const rarity = GAME_CONFIG.rarities[rarityId] || GAME_CONFIG.rarities.common;
@@ -2875,10 +2984,12 @@
     }
     function getPlanetRates(planet) {
       const base = getLevelProduction(planet.level);
-      const mult = 1 + getBonuses().production / 100;
+      const bon = getBonuses();
+      const scrapMult = 1 + (bon.production || 0) / 100;
+      const fleetMult = 1 + (bon.mobilization || 0) / 100;
       return {
-        scrap: base.scrap * mult,
-        fleet: base.fleet * mult,
+        scrap: base.scrap * scrapMult,
+        fleet: base.fleet * fleetMult,
         baseScrap: base.scrap,
         baseFleet: base.fleet
       };
@@ -3998,6 +4109,7 @@
           bonusClanId: target.isBonus && state.clan ? state.clan.id : null
         });
         if (typeof syncHudBuffPlanetsBar === 'function') { __igLastBuffBarSig = ''; syncHudBuffPlanetsBar(); }
+        if (typeof updateTopHud === 'function') updateTopHud();
 
         const _vXpTag = _vXpMult === 2 ? ' (×2 опыт!)' : (_vXpMult === 0 ? ' (враг слабее ×2 — 0 опыта)' : ' (×1)');
         logEvent('victory', `ПОБЕДА! Захвачена планета ${target.name} (ур. ${target.level}).${_vXpTag}`, {
@@ -4366,29 +4478,32 @@
         return;
       }
 
-      // Filter neutral planets that don't already have an incoming attack flight
+      // Filter ONLY regular neutral planets (EXCLUDE buff planets, black holes, pirates, capitals)
       const targetedIds = new Set(state.flights.filter(f => f.type === 'attack').map(f => f.targetId));
-      const neutrals = state.galaxyTargets.filter(t => t.owner === 'neutral' && !t.isCapital && !targetedIds.has(t.id));
+      const neutrals = state.galaxyTargets.filter(t =>
+        t && t.owner === 'neutral' && !t.isCapital && !t.isBonus && !t.isBlackHole && !t.isPirate && !targetedIds.has(t.id)
+      );
       if (neutrals.length === 0) {
         showToast('Нет свободных планет', 'Все нейтральные планеты уже захвачены или атакованы.', 'cyan');
         return;
       }
 
-      // Pick player planet with the largest fleet as origin
-      const origin = [...state.planets].sort((a, b) => (b.fleet || 0) - (a.fleet || 0))[0];
+      // Launch STRICTLY from the player's currently selected own planet!
+      const origin = state.planets.find(p => p.id === selectedGalaxyPlanetId)
+        || (typeof getActivePlanet === 'function' ? getActivePlanet() : null)
+        || state.planets[0];
       if (!origin || Math.floor(origin.fleet) < 1) {
-        showToast('Нет флота', 'На ваших планетах недостаточно кораблей для отправки.', 'red');
+        showToast('Нет флота', 'На выбранной планете недостаточно кораблей для отправки.', 'red');
         return;
       }
 
-      // Sort neutral planets by distance to player's capital planet (nearest 10 first!)
-      const capNode = state.planets.find(pl => pl.isCapital) || state.planets[0] || origin;
-      const capPos = (typeof getWorldPos === 'function') ? getWorldPos(capNode) : { x: capNode.x3 || 0, y: 0, z: capNode.z3 || 0 };
+      // Sort neutral planets by distance to the SELECTED origin planet (nearest 1-10 around it!)
+      const origPos = (typeof getWorldPos === 'function') ? getWorldPos(origin) : { x: origin.x3 || 0, y: 0, z: origin.z3 || 0 };
       neutrals.sort((a, b) => {
         const pa = (typeof getWorldPos === 'function') ? getWorldPos(a) : { x: a.x3 || 0, y: 0, z: a.z3 || 0 };
         const pb = (typeof getWorldPos === 'function') ? getWorldPos(b) : { x: b.x3 || 0, y: 0, z: b.z3 || 0 };
-        const da = Math.hypot(pa.x - capPos.x, pa.z - capPos.z);
-        const db = Math.hypot(pb.x - capPos.x, pb.z - capPos.z);
+        const da = Math.hypot(pa.x - origPos.x, pa.z - origPos.z);
+        const db = Math.hypot(pb.x - origPos.x, pb.z - origPos.z);
         return da - db;
       });
 
@@ -4433,9 +4548,19 @@
         'green'
       );
       saveState();
-      renderNav();
       updateHeader();
-      renderView();
+      if (typeof syncHudFlightBadges === 'function') syncHudFlightBadges();
+      const bEl = document.getElementById('btn-capture-neutrals');
+      if (bEl) {
+        const q2 = refreshNeutralQuota();
+        const rem2 = getRemainingNeutralQuota();
+        const nxt2 = Math.min(GAME_CONFIG.neutralBatchLimit, rem2, Math.max(0, neutrals.length - dispatched));
+        bEl.innerHTML = `<i data-lucide="flag" class="w-3 h-3"></i><span>Ближ. +${rem2 > 0 ? nxt2 : 0}</span><span class="opacity-80">(${q2.count}/${GAME_CONFIG.neutralDailyLimit})</span>`;
+        if (window.lucide && typeof lucide.createIcons === 'function') requestAnimationFrame(() => lucide.createIcons({ nodes: [bEl] }));
+      }
+      if (typeof showGalaxyToast === 'function') {}
+      // Coalesced lightweight map update instead of freezing the UI thread
+      if (activeTab === 'galaxy' && typeof updateTopHud === 'function') updateTopHud();
     }
 
     function sendScoutMission(originId, targetId) {
@@ -4467,7 +4592,7 @@
         arrivesAt: now + dur * 1000
       });
       logEvent('info', `Разведка отправлена с ${origin.name} к ${target.name} (${fmtDuration(dur)}).`);
-      SoundFX.launch();
+      SoundFX.scoutLaunch();
       saveState();
       scheduleSoftGalaxyRefresh();
     }
@@ -6099,7 +6224,7 @@
 
                 <!-- Icons directly UNDER Emperor card -->
                 <div class="ig-gold-panel rounded-full px-1.5 py-1 flex items-center gap-1">
-                  <button type="button" data-hud-tab="inventory" class="w-8 h-8 rounded-full hover:bg-amber-400/20 flex items-center justify-center text-amber-300" title="Щит / Инвентарь"><i data-lucide="shield" class="w-4 h-4"></i></button>
+                  <button type="button" onclick="openShieldModal()" class="w-8 h-8 rounded-full hover:bg-amber-400/20 flex items-center justify-center text-amber-300" title="Защитный щит"><i data-lucide="shield" class="w-4 h-4"></i></button>
                   <button type="button" data-hud-tab="log" class="w-8 h-8 rounded-full hover:bg-amber-400/20 flex items-center justify-center text-amber-300" title="Журнал"><i data-lucide="bell" class="w-4 h-4"></i></button>
                   <button type="button" data-hud-tab="profile" class="w-8 h-8 rounded-full hover:bg-amber-400/20 flex items-center justify-center text-amber-300" title="Настройки / Профиль"><i data-lucide="settings" class="w-4 h-4"></i></button>
                   <button type="button" data-hud-tab="shop" class="w-8 h-8 rounded-full hover:bg-amber-400/20 flex items-center justify-center text-amber-300" title="Магазин"><i data-lucide="store" class="w-4 h-4"></i></button>
@@ -6339,9 +6464,7 @@
                   </button>
                 `;
               })()}
-              <button type="button" data-hud-tab="galaxy" class="ig-gold-btn w-12 h-12 rounded-full flex items-center justify-center shadow-2xl" title="Карта галактики">
-                <i data-lucide="orbit" class="w-5 h-5 text-violet-300"></i>
-              </button>
+
             </div>
 
             <!-- Bottom-Right Vertical Golden Game Dock + Clan/Rating Buttons -->
@@ -7468,7 +7591,7 @@
       const capRingMat = new THREE.MeshBasicMaterial({ color: 0xfbbf24, side: THREE.DoubleSide, transparent: true, opacity: 0.85 });
       const myCapHaloObjects = [];
       allNodes.forEach(n => {
-        if (!n.isCapital && n.id !== selectedGalaxyPlanetId) return;
+        if (!n.isCapital && (!n.isMine || n.isBonus) && n.id !== selectedGalaxyPlanetId) return;
         const wp = getWorldPos(n);
         const radius = n.id === 'terra-1'
           ? 3.8
@@ -7481,8 +7604,9 @@
                 : (1.15 + (n.level || 1) * 0.22))));
         const st = getThreatStyle(n);
         const isMyCap = Boolean(n.isMine && n.isCapital);
-        const mat = isMyCap
-          ? new THREE.MeshBasicMaterial({ color: 0x52e31d, side: THREE.DoubleSide, transparent: true, opacity: 0.98 })
+        const isMyPlanetRing = Boolean(n.isMine && !n.isBonus);
+        const mat = isMyPlanetRing
+          ? new THREE.MeshBasicMaterial({ color: 0x52e31d, side: THREE.DoubleSide, transparent: true, opacity: isMyCap ? 0.98 : 0.85 })
           : (n.id === selectedGalaxyPlanetId
             ? new THREE.MeshBasicMaterial({ color: st.glow, side: THREE.DoubleSide, transparent: true, opacity: 0.95 })
             : capRingMat);
@@ -7573,7 +7697,8 @@
             ? `<div class="leading-tight text-center"><div class="text-[9px] text-amber-200 font-extrabold">Владелец: ${ownerTxt}</div><div class="text-[9px] text-white font-bold">★ +${n.bonusValue || 0}%${timeTxt ? ` • <span data-bonus-exp="${n.bonusExpiresAt}">⏱ ${timeTxt}</span>` : ''}</div></div>`
             : `<div class="leading-tight text-center"><div>${n.name} +${n.bonusValue || 0}%</div>${timeTxt ? `<div class="text-[8.5px] text-sky-200" data-bonus-exp="${n.bonusExpiresAt}">⏱ ${timeTxt}</div>` : ''}</div>`;
         } else {
-          lbl.textContent = `${n.isCapital ? '👑 ' : ''}${n.name} · ${n.level}`;
+          const _nick = n.isMine ? (state.playerName || 'Император') : (n.ownerName || 'Игрок');
+          lbl.textContent = `${n.isCapital ? '👑 ' : ''}${_nick}`;
         }
         lbl.addEventListener('click', (ev) => {
           ev.stopPropagation();
@@ -8462,24 +8587,10 @@
         return;
       }
 
-      // First click on your own planet immediately opens "Отправить" selection mode
-      if (isMine) {
-        galaxyAttackOriginId = nodeId;
-        selectedGalaxyPlanetId = nodeId;
-        galaxyAttackMode = true;
-        const p = state.planets.find(pl => pl.id === nodeId);
-        showToast(
-          `Отправить с ${p ? p.name : 'планеты'}`,
-          'Теперь нажмите на любую планету: врага/нейтральную для атаки или свой замок для переброски.',
-          'green'
-        );
-        renderView();
-        return;
-      }
-
-      // Clicking a non-owned planet without prior origin selects it and shows details/attack button
+      // Open compact Royal Navy & Gold planet window directly on click
       selectedGalaxyPlanetId = nodeId;
       renderView();
+      if (typeof openPlanetInfoModal === 'function') openPlanetInfoModal(nodeId);
     }
 
     function bindGalaxy() {
@@ -8832,7 +8943,7 @@
                   <div class="w-8 h-8 rounded-full border border-[#d4a64a]/60 bg-[#122654] flex items-center justify-center text-sm shrink-0">${icon}</div>
                   <div class="min-w-0">
                     <div class="flex items-center gap-1.5 flex-wrap">
-                      <span data-no-i18n class="text-xs font-extrabold text-white truncate">${t.name}</span>
+                      <span class="text-xs font-extrabold text-white truncate">${t.name}</span>
                       <span class="px-1.5 py-0.5 rounded-full bg-amber-400 text-[#1b1202] text-[9px] font-black shrink-0">Ур. ${lvl}</span>
                       <span class="text-[10px] text-slate-400 truncate">${sysTxt}</span>
                     </div>
@@ -8989,88 +9100,166 @@
       const isMine = !!node.isMine || state.planets.some(p => p.id === node.id);
       const lvl = node.level || 1;
       const curProd = getLevelProduction(lvl);
+      const _bon = getBonuses();
+      const scrapBonusPct = isMine ? (Number(_bon.production) || 0) : 0;
+      const fleetBonusPct = isMine ? (Number(_bon.mobilization) || 0) : 0;
+      const baseScrapH = Math.round(curProd.scrap * 3600);
+      const baseFleetH = Math.round(curProd.fleet * 3600);
+      const bonusScrapH = Math.max(0, Math.round(baseScrapH * (scrapBonusPct / 100)));
+      const bonusFleetH = Math.max(0, Math.round(baseFleetH * (fleetBonusPct / 100)));
       const nextProd = getLevelProduction(lvl + 1);
-      const mult = isMine ? (1 + getBonuses().production / 100) : 1;
-      const scrapH = Math.round(curProd.scrap * mult * 3600);
-      const fleetH = Math.round(curProd.fleet * mult * 3600);
-      const nextScrapH = Math.round(nextProd.scrap * mult * 3600);
-      const nextFleetH = Math.round(nextProd.fleet * mult * 3600);
-      const dScrapH = Math.max(0, nextScrapH - scrapH);
-      const dFleetH = Math.max(0, nextFleetH - fleetH);
+      const nextBaseScrapH = Math.round(nextProd.scrap * 3600);
+      const nextBaseFleetH = Math.round(nextProd.fleet * 3600);
+      const nextBonusScrapH = Math.max(0, Math.round(nextBaseScrapH * (scrapBonusPct / 100)));
+      const nextBonusFleetH = Math.max(0, Math.round(nextBaseFleetH * (fleetBonusPct / 100)));
+      const planetPowerNow = calcPlanetRating(lvl);
+      const planetPowerNext = calcPlanetRating(lvl + 1);
       const upgCost = getUpgradeCost(lvl);
       const defStats = getTargetOwnerCombatStats(node);
-      const defPow = node.isBlackHole ? (node.fleet || getBlackHoleDefense(lvl)) : Math.round((node.fleet || 0) * defStats.defMult);
+      const planetDefPct = Math.round(Math.max(0, (lvl - 1) * (GAME_CONFIG.planetDefenseBonusPerLevel || 0.08) * 100));
+      const talentDefPct = isMine ? (Number(_bon.defense) || 0) : Math.max(0, (Number(defStats.defPct) || 0) - planetDefPct);
+      const wallDefPow = node.isBlackHole ? (node.fleet || getBlackHoleDefense(lvl)) : Math.round((Number(node.fleet) || 0) * (1 + planetDefPct / 100));
+      const fullDefPow = node.isBlackHole ? (node.fleet || getBlackHoleDefense(lvl)) : Math.round((Number(node.fleet) || 0) * (defStats.defMult || 1));
       const scouted = isMine || isTargetScouted(node);
-      const ownerName = isMine ? (state.playerName || 'Вы') : (node.isBlackHole ? 'Чёрная дыра' : (node.owner === 'pirate' ? 'Пираты' : (node.ownerName || 'Нейтральная')));
+      const ownerName = isMine ? (state.playerName || 'Вы') : (node.isBlackHole ? 'Чёрная дыра' : (node.owner === 'pirate' ? 'Пираты' : (node.isBonus ? 'Бафф планета' : (node.ownerName || 'Нейтральная'))));
       const ownerLvl = isMine ? (state.emperorLevel || 1) : (node.ownerLevel || lvl);
-      const ownerPower = isMine ? (typeof getPlayerRating === 'function' ? getPlayerRating() : 0) : (typeof getTargetEntityRating === 'function' ? getTargetEntityRating(node) : defPow);
-      const rankTxt = isMine ? '#1' : (node.owner === 'neutral' || node.owner === 'pirate' || node.isBlackHole ? '—' : '#');
+      const ownerPower = isMine ? (typeof getPlayerRating === 'function' ? getPlayerRating() : 0) : (typeof getTargetEntityRating === 'function' ? getTargetEntityRating(node) : fullDefPow);
+      const rankTxt = isMine ? '1' : (node.owner === 'neutral' || node.owner === 'pirate' || node.isBlackHole ? '—' : '—');
       const canUpg = isMine && !node.isBlackHole && (Number(state.scrap) || 0) >= upgCost;
+      const wp = typeof getWorldPos === 'function' ? getWorldPos(node) : { x: node.x3 || 0, z: node.z3 || 0 };
 
       openModal(`
-        <div class="ig-aos-modal p-3 sm:p-4 w-full max-w-xl mx-auto space-y-3">
-          <div class="ig-aos-header">
-            <div class="flex items-center gap-2 min-w-0">
-              <h3 data-no-i18n class="text-base sm:text-lg font-extrabold text-amber-100 truncate">${node.name}</h3>
-              <span class="px-2 py-0.5 rounded-full bg-amber-400 text-[#1b1202] text-[11px] font-black shrink-0">Ур. ${lvl}</span>
+        <div class="ig-aos-modal p-2.5 w-full max-w-[390px] mx-auto space-y-2 border-2 border-[#d4a64a]/85 shadow-[0_0_24px_rgba(212,166,74,0.22)] text-[11px]">
+          <!-- Top Header: Planet Icon + Name + Gold Lv Badge | Share Coords + Close -->
+          <div class="flex items-center justify-between gap-2 pb-2 border-b border-[#d4a64a]/40">
+            <div class="flex items-center gap-2.5 min-w-0">
+              <div class="w-7 h-7 rounded-full border-2 border-[#e5c16a] bg-[#0e204b] flex items-center justify-center text-base shrink-0 shadow">${node.isBlackHole ? '🕳️' : (node.owner === 'pirate' ? '☠️' : (node.isBonus ? '★' : (isMine ? '🪐' : '🌍')))}</div>
+              <h3 data-no-i18n class="text-[11px] font-black leading-tight text-amber-100 truncate tracking-wide">${node.name}</h3>
+              <span class="px-2.5 py-0.5 rounded-lg bg-gradient-to-b from-amber-300 to-amber-500 text-[#1b1202] text-xs font-black shrink-0 shadow">Ур. ${lvl}</span>
             </div>
-            <button type="button" onclick="closeModal()" class="ig-aos-close" title="Закрыть">✕</button>
+            <div class="flex items-center gap-1.5 shrink-0">
+              <button type="button" id="btn-info-share-coords" class="px-2.5 py-1 rounded-lg border border-[#d4a64a]/70 bg-[#0d1d44] hover:bg-[#17306b] text-amber-200 text-[10px] sm:text-[11px] font-bold flex items-center gap-1 transition" title="Поделиться координатами">
+                <i data-lucide="share-2" class="w-3.5 h-3.5"></i><span class="hidden">Поделиться</span>
+              </button>
+              <button type="button" onclick="closeModal()" class="ig-aos-close" title="Закрыть">✕</button>
+            </div>
           </div>
 
-          <div class="ig-aos-card px-3 py-2 flex items-center justify-between gap-2 text-xs">
-            <div class="flex items-center gap-2.5 min-w-0">
-              <div class="w-8 h-8 rounded-full border-2 border-[#e5c16a] bg-[#1a2f63] flex items-center justify-center text-sm shrink-0">${node.isBlackHole ? '🕳️' : (node.owner === 'pirate' ? '☠️' : (isMine ? '👑' : '🪐'))}</div>
-              <div class="min-w-0">
-                <div class="font-extrabold text-white truncate">${ownerName} <span class="text-amber-300 font-bold text-[11px]">• Ур. ${ownerLvl}</span></div>
-                <div class="text-[10px] text-slate-400 truncate">${node.system || 'Галактика'}</div>
+          <!-- Owner Bar -->
+          <div class="rounded-xl bg-[#0b193d]/90 border border-[#d4a64a]/45 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div class="min-w-0">
+              <div class="text-[10px] text-slate-400">Владелец</div>
+              <div class="font-extrabold text-white text-sm truncate">${ownerName} <span class="text-amber-300 font-bold text-xs ml-1">Уровень ${ownerLvl}</span></div>
+            </div>
+            <div class="flex items-center gap-3 shrink-0">
+              <div class="text-right">
+                <span class="text-slate-400 text-[11px]">Ранг <strong class="text-white">#${rankTxt}</strong></span>
+                <span class="text-slate-400 text-[11px] ml-2">Мощь <strong class="text-white">${fmtPower(ownerPower || 0)}</strong></span>
+              </div>
+              ${isMine ? `<button type="button" id="btn-info-open-profile" class="px-2.5 py-1 rounded-lg border border-[#e5c16a]/80 bg-gradient-to-b from-[#233f7d] to-[#112450] hover:brightness-110 text-amber-200 text-[11px] font-extrabold transition">Профиль ›</button>` : ''}
+            </div>
+          </div>
+
+          <!-- Middle 4-column Combat Panel -->
+          <div class="rounded-xl bg-[#091636]/95 border border-[#4c6ca8]/50 px-2 py-2 grid grid-cols-2 gap-2 text-xs items-center">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="text-lg shrink-0">🚀</span>
+              <div>
+                <div class="text-[10px] text-slate-400">Флот</div>
+                <div class="text-[11px] font-black leading-tight text-white tabular-nums">${scouted ? fmtNum(node.fleet || 0) : '???'}</div>
               </div>
             </div>
-            <div class="text-right shrink-0">
-              <div class="text-[10px] text-amber-200 font-bold">Мощь: <span class="text-white">${fmtNum(ownerPower || 0)}</span></div>
-              <div class="text-[10px] text-slate-400">Ранг ${rankTxt}</div>
+            <div class="space-y-1 min-w-0 border-l border-slate-700/60 pl-2.5">
+              <div class="flex items-center gap-1.5">
+                <span class="text-cyan-300 text-xs">🛡️</span>
+                <div>
+                  <div class="text-[9.5px] text-slate-400 leading-none">Оборона планеты</div>
+                  <div class="text-xs font-black text-cyan-200">+${node.isBlackHole ? '—' : planetDefPct + '%'}</div>
+                </div>
+              </div>
+              <div class="flex items-center gap-1.5">
+                <span class="text-amber-300 text-xs">✦</span>
+                <div>
+                  <div class="text-[9.5px] text-slate-400 leading-none">Таланты защиты</div>
+                  <div class="text-xs font-black text-amber-200">+${node.isBlackHole ? '—' : Number(talentDefPct).toFixed(1) + '%'}</div>
+                </div>
+              </div>
+            </div>
+            <div class="flex items-center gap-2 min-w-0 border-l border-slate-700/60 pl-2">
+              <span class="text-lg shrink-0">🪐</span>
+              <div>
+                <div class="text-[10px] text-slate-400">Стена планеты</div>
+                <div class="text-[11px] font-black leading-tight text-white tabular-nums">${scouted ? fmtNum(wallDefPow) : '???'}</div>
+              </div>
+            </div>
+            <div class="flex items-center gap-2 min-w-0 border-l border-slate-700/60 pl-2.5">
+              <span class="text-lg shrink-0">🛡️</span>
+              <div>
+                <div class="text-[10px] text-slate-400">Полная защита</div>
+                <div class="text-[11px] font-black leading-tight text-amber-300 tabular-nums">${scouted ? fmtNum(fullDefPow) : '???'}</div>
+              </div>
             </div>
           </div>
 
-          <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs">
-            <div class="ig-aos-stat">
-              <div class="text-[10px] text-slate-400">Флот</div>
-              <div class="text-sm font-black text-white">${scouted ? fmtNum(node.fleet || 0) : '???'}</div>
+          <!-- 2 Rows x 3 Cards matching edited Royal Navy & Gold layout -->
+          <div class="grid grid-cols-3 gap-1.5 text-center">
+            <div class="rounded-xl bg-gradient-to-b from-[#0d2247] to-[#08152e] border border-cyan-400/75 px-1.5 py-1.5 shadow-[0_0_10px_rgba(34,211,238,0.16)]">
+              <div class="text-[9px] text-slate-300 font-semibold leading-tight">Флот в час</div>
+              <div class="text-[11px] font-black leading-tight text-cyan-300 tabular-nums mt-0.5">${scouted ? `${fmtPower(baseFleetH)}${isMine && bonusFleetH > 0 ? ` <span class="text-emerald-400 font-extrabold">/ +${fmtPower(bonusFleetH)}</span>` : ''}` : '???'}</div>
             </div>
-            <div class="ig-aos-stat">
-              <div class="text-[10px] text-slate-400">Оборона планеты %</div>
-              <div class="text-sm font-black text-cyan-300">${node.isBlackHole ? 'Особая' : '+' + defStats.defPct + '%'}</div>
+            <div class="rounded-xl bg-gradient-to-b from-[#1e1d36] to-[#0c1428] border border-amber-400/75 px-1.5 py-1.5 shadow-[0_0_10px_rgba(251,191,36,0.16)]">
+              <div class="text-[9px] text-slate-300 font-semibold leading-tight">Обломки в час</div>
+              <div class="text-[11px] font-black leading-tight text-amber-300 tabular-nums mt-0.5">${scouted ? `${fmtPower(baseScrapH)}${isMine && bonusScrapH > 0 ? ` <span class="text-emerald-400 font-extrabold">/ +${fmtPower(bonusScrapH)}</span>` : ''}` : '???'}</div>
             </div>
-            <div class="ig-aos-stat">
-              <div class="text-[10px] text-slate-400">Полная защита</div>
-              <div class="text-sm font-black text-rose-300">${node.isBlackHole ? fmtNum(defPow) : (scouted ? fmtNum(defPow) : '???')}</div>
-            </div>
-            <div class="ig-aos-stat">
-              <div class="text-[10px] text-slate-400">Флот в час</div>
-              <div class="text-sm font-black text-cyan-200">${scouted ? fmtNum(fleetH) : '???'}</div>
-            </div>
-            <div class="ig-aos-stat">
-              <div class="text-[10px] text-slate-400">Обломки в час</div>
-              <div class="text-sm font-black text-amber-300">${scouted ? fmtNum(scrapH) : '???'}</div>
-            </div>
-            <div class="ig-aos-stat">
-              <div class="text-[10px] text-slate-400">Цена след. ур.</div>
-              <div class="text-sm font-black text-emerald-300">${fmtNum(upgCost)} обл.</div>
+            <div class="rounded-xl bg-gradient-to-b from-[#0d2b35] to-[#081a24] border border-emerald-400/75 px-1.5 py-1.5 shadow-[0_0_10px_rgba(52,211,153,0.16)]">
+              <div class="text-[9px] text-slate-300 font-semibold leading-tight">Цена след. ур.</div>
+              <div class="text-[11px] font-black leading-tight text-emerald-300 tabular-nums mt-0.5">${fmtPower(upgCost)} обл.</div>
             </div>
           </div>
 
-          ${node.owner === 'pirate' ? `<div class="text-[11px] text-amber-200 bg-amber-950/50 border border-amber-400/45 rounded-xl p-2.5">⚡ Стоимость атаки на пиратов: <strong>${IG_PIRATE_ENERGY_COST} энергии</strong>. Награда: обломки, 5–15 кристаллов, 2–5 фрагментов и артефакт.</div>` : ''}
-          ${node.isBlackHole ? `<div class="text-[11px] text-purple-200 bg-purple-950/50 border border-purple-400/45 rounded-xl p-2.5">⚡ Стоимость атаки: <strong>${IG_BH_ENERGY_COST} энергии</strong>. Чёрная дыра не захватывается как планета и не входит в лимит нейтральных (50/24ч).</div>` : ''}
-
-          <div class="ig-aos-card px-3 py-2.5 flex flex-wrap items-center justify-between gap-2.5">
-            <div class="text-xs text-slate-200">
-              <span class="text-slate-400">Следующий уровень (${lvl + 1}):</span>
-              <div class="font-extrabold text-amber-200">Флот/ч +${fmtNum(dFleetH)} <span class="text-slate-400">•</span> Обломки/ч +${fmtNum(dScrapH)}</div>
+          <div class="grid grid-cols-3 gap-1.5 text-center">
+            <div class="rounded-xl bg-gradient-to-b from-[#0d2247] to-[#08152e] border border-cyan-400/65 px-1.5 py-1.5 shadow-[0_0_8px_rgba(34,211,238,0.12)]">
+              <div class="text-[8.5px] text-slate-300 font-semibold leading-tight">Флот в час за след. уровень</div>
+              <div class="text-[11px] font-black leading-tight text-cyan-300 tabular-nums mt-0.5">${scouted ? `${fmtPower(nextBaseFleetH)}${isMine && nextBonusFleetH > 0 ? ` <span class="text-emerald-400 font-extrabold">/ +${fmtPower(nextBonusFleetH)}</span>` : ''}` : '???'}</div>
             </div>
-            ${isMine && !node.isBlackHole ? `<button type="button" id="btn-info-upg-planet" class="ig-aos-gold-btn px-4 py-2 text-xs uppercase tracking-wider ${canUpg ? '' : 'opacity-60'}">Улучшить</button>` : ''}
+            <div class="rounded-xl bg-gradient-to-b from-[#1e1d36] to-[#0c1428] border border-amber-400/65 px-1.5 py-1.5 shadow-[0_0_8px_rgba(251,191,36,0.12)]">
+              <div class="text-[8.5px] text-slate-300 font-semibold leading-tight">Обломки в час за след. уровень</div>
+              <div class="text-[11px] font-black leading-tight text-amber-300 tabular-nums mt-0.5">${scouted ? `${fmtPower(nextBaseScrapH)}${isMine && nextBonusScrapH > 0 ? ` <span class="text-emerald-400 font-extrabold">/ +${fmtPower(nextBonusScrapH)}</span>` : ''}` : '???'}</div>
+            </div>
+            <div class="rounded-xl bg-gradient-to-b from-[#0d2b35] to-[#081a24] border border-emerald-400/65 px-1.5 py-1.5 shadow-[0_0_8px_rgba(52,211,153,0.12)]">
+              <div class="text-[8.5px] text-slate-300 font-semibold leading-tight">Вклад в мощь</div>
+              <div class="text-[11px] font-black leading-tight text-emerald-300 tabular-nums mt-0.5">${fmtPower(planetPowerNow)} <span class="text-[10px] text-cyan-200/85 font-bold">/ ${fmtPower(planetPowerNext)}</span></div>
+              <div class="text-[9px] text-slate-400 mt-0.5">след. уровень</div>
+            </div>
           </div>
+
+          <div class="text-center text-[10px] font-mono text-amber-200/70">Координаты: X: ${Math.round(wp.x || 0)} &nbsp;•&nbsp; Y: ${Math.round(wp.z || 0)}</div>
+
+          ${node.owner === 'pirate' ? `<div class="text-[11px] text-amber-200 bg-amber-950/50 border border-amber-400/45 rounded-xl p-2">⚡ Атака на пиратов: <strong>${IG_PIRATE_ENERGY_COST} энергии</strong>.</div>` : ''}
+          ${node.isBlackHole ? `<div class="text-[11px] text-purple-200 bg-purple-950/50 border border-purple-400/45 rounded-xl p-2">⚡ Атака на чёрную дыру: <strong>${IG_BH_ENERGY_COST} энергии</strong>.</div>` : ''}
+
+          ${isMine && !node.isBlackHole ? `
+            <div class="flex items-center justify-center gap-2 pt-0.5">
+              <button type="button" id="btn-info-upg-planet" class="flex-1 px-4 py-1.5 rounded-xl bg-gradient-to-b from-amber-300 via-amber-400 to-amber-500 text-[#1b1202] text-xs font-black uppercase tracking-wider shadow-[0_0_16px_rgba(245,158,11,0.4)] hover:brightness-110 active:scale-95 transition ${canUpg ? '' : 'opacity-55'}">‹ УЛУЧШИТЬ ›</button>
+              <button type="button" id="btn-info-send-fleet" class="px-3 py-1.5 rounded-xl bg-gradient-to-b from-emerald-400 to-emerald-600 text-[#031b11] text-xs font-black uppercase tracking-wider hover:brightness-110 active:scale-95 transition">Отправить</button>
+            </div>
+          ` : `
+            <div class="flex items-center justify-center gap-2 pt-0.5">
+              <button type="button" id="btn-info-attack-planet" class="flex-1 px-3 py-1.5 rounded-xl bg-gradient-to-b from-rose-500 to-rose-700 text-white text-xs font-black uppercase tracking-wider hover:brightness-110 active:scale-95 transition">⚔ Атака</button>
+              <button type="button" id="btn-info-scout-planet" class="px-3 py-1.5 rounded-xl bg-gradient-to-b from-cyan-400 to-cyan-600 text-[#031922] text-xs font-black uppercase tracking-wider hover:brightness-110 active:scale-95 transition">Разведка</button>
+            </div>
+          `}
         </div>
       `);
 
+      const shareBtn = document.getElementById('btn-info-share-coords');
+      if (shareBtn && typeof openShareCoordsModal === 'function') {
+        shareBtn.onclick = () => openShareCoordsModal(node.id);
+      }
+      const profBtn = document.getElementById('btn-info-open-profile');
+      if (profBtn) {
+        profBtn.onclick = () => { closeModal(); if (typeof switchTab === 'function') switchTab('profile'); else { activeTab = 'profile'; renderView(); } };
+      }
       const upgBtn = document.getElementById('btn-info-upg-planet');
       if (upgBtn) {
         upgBtn.onclick = () => {
@@ -9080,6 +9269,33 @@
           }
         };
       }
+      const sendBtn = document.getElementById('btn-info-send-fleet');
+      if (sendBtn) {
+        sendBtn.onclick = () => {
+          closeModal();
+          galaxyAttackOriginId = node.id;
+          selectedGalaxyPlanetId = node.id;
+          galaxyAttackMode = true;
+          showToast(`Отправить с ${node.name}`, 'Выберите цель на карте: врага/нейтральную или свой замок.', 'green');
+          renderView();
+        };
+      }
+      const atkBtn = document.getElementById('btn-info-attack-planet');
+      if (atkBtn) {
+        atkBtn.onclick = () => {
+          closeModal();
+          if (node.isCapital) { showToast('Главная планета защищена', `На столицу «${node.name}» нападать нельзя.`, 'gold'); return; }
+          if (typeof openAttackModal === 'function') openAttackModal(node.id);
+        };
+      }
+      const scoutBtn = document.getElementById('btn-info-scout-planet');
+      if (scoutBtn) {
+        scoutBtn.onclick = () => {
+          closeModal();
+          if (typeof sendScoutMission === 'function') sendScoutMission(node.id);
+        };
+      }
+      if (window.lucide && typeof lucide.createIcons === 'function') lucide.createIcons();
     }
     window.openPlanetInfoModal = openPlanetInfoModal;
     window.crackMeteoriteBox = crackMeteoriteBox;
@@ -9220,8 +9436,6 @@
               `;
             }).join('')}
           </div>
-
-          ${renderShieldPanel()}
 
           <!-- Total Equipped Clothing Bonus Summary -->
           <div class="glass-panel rounded-2xl p-4 border border-cyan-400/30 space-y-2.5">
@@ -9479,7 +9693,7 @@
               <div>
                 <h2 class="text-2xl font-extrabold text-white">${state.playerName}</h2>
                 <p class="text-[11px] text-cyan-300/90 mt-0.5">Дата создания аккаунта: <strong>${fmtAccountDate((state.account && state.account.registeredAt) || state.createdAt)}</strong></p>
-                <p class="text-xs text-cyan-300">Уровень Императора: <strong>${state.emperorLevel}</strong> (опыт: ${fmtNum(state.emperorXp)}/${fmtNum(getXpForNextLevel(state.emperorLevel))}) • Мощь: <strong class="text-amber-300">${myRating.toFixed(2)}</strong> • Место: <strong class="text-emerald-300">#${myRank} из ${totalPlayers}</strong></p>
+                <p class="text-xs text-cyan-300">Уровень Императора: <strong>${state.emperorLevel}</strong> (опыт: ${fmtNum(state.emperorXp)}/${fmtNum(getXpForNextLevel(state.emperorLevel))}) • Мощь: <strong class="text-amber-300">${fmtPower(myRating)}</strong> (планеты: <strong class="text-cyan-300">${fmtPower(state.planets.reduce((s, p) => s + calcPlanetRating(p.level || 1), 0))}</strong>) • Место: <strong class="text-emerald-300">#${myRank} из ${totalPlayers}</strong></p>
                 <p class="text-[11px] text-slate-400 mt-0.5">Регистрация: ${fmtDate(state.createdAt)}</p>
               </div>
             </div>
@@ -9517,41 +9731,50 @@
             `}
           </div>
 
-          ${renderShieldPanel()}
+          <div class="glass-panel rounded-2xl p-4 border border-amber-400/30 space-y-3">
+            <h3 class="text-sm font-bold text-amber-200 flex items-center gap-1.5">
+              <i data-lucide="activity" class="w-4 h-4 text-amber-300"></i>
+              Статистика аккаунта и добыча в час
+            </h3>
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+              <div class="rounded-xl bg-space-900/75 border border-amber-400/25 p-3">
+                <div class="text-[10px] text-slate-400">Обломков / час</div>
+                <div class="text-base font-extrabold text-amber-300 mt-0.5">+${fmtNum(Math.round((rates.scrap || 0) * 3600))}/ч</div>
+              </div>
+              <div class="rounded-xl bg-space-900/75 border border-cyan-400/25 p-3">
+                <div class="text-[10px] text-slate-400">Флота / час</div>
+                <div class="text-base font-extrabold text-cyan-300 mt-0.5">+${fmtNum(Math.round((rates.fleet || 0) * 3600))}/ч</div>
+              </div>
+              <div class="rounded-xl bg-space-900/75 border border-emerald-400/25 p-3">
+                <div class="text-[10px] text-slate-400">Планет (ур. сумма / ср.)</div>
+                <div class="text-base font-extrabold text-emerald-300 mt-0.5">${state.planets.length} <span class="text-[11px] text-slate-300">(${state.planets.reduce((s,p)=>s+(p.level||1),0)} / ${(state.planets.reduce((s,p)=>s+(p.level||1),0)/Math.max(1,state.planets.length)).toFixed(1)})</span></div>
+              </div>
+              <div class="rounded-xl bg-space-900/75 border border-white/25 p-3">
+                <div class="text-[10px] text-slate-400">Бафф планет</div>
+                <div class="text-base font-extrabold text-white mt-0.5">${state.planets.filter(p => p && p.isBonus).length}</div>
+              </div>
+            </div>
+          </div>
 
           <div class="glass-panel rounded-2xl p-4 border border-cyan-400/30 space-y-3">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <h3 class="text-sm font-bold text-white flex items-center gap-1.5">
-                <i data-lucide="percent" class="w-4 h-4 text-cyan-300"></i>
-                Полная статистика бонусов (%)
-              </h3>
-              <span class="text-xs text-amber-300 font-bold">Осколки одежды: ${fmtNum(getShards())}</span>
-            </div>
-            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
-              ${Object.values(GAME_CONFIG.categories).map(cat => {
-                const det = getCategoryEquipDetails(cat.id);
+            <h3 class="text-sm font-bold text-white flex items-center gap-1.5">
+              <i data-lucide="sparkles" class="w-4 h-4 text-cyan-300"></i>
+              Статистика талантов
+            </h3>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
+              ${GAME_CONFIG.talents.map(t => {
+                const rank = Number((state.talents || {})[t.id]) || 0;
+                const bonusTxt = t.id === 'recallFleet' ? (rank > 0 ? 'Открыт' : 'Закрыт') : `+${rank * t.bonusPerRank}%`;
                 return `
-                  <div class="rounded-xl bg-space-900/75 border border-indigo-400/20 p-3 space-y-1">
-                    <div class="flex items-center justify-between">
-                      <span class="font-bold ${cat.color}">${cat.name}</span>
-                      <span class="text-base font-extrabold text-white">+${det.finalTotal}%</span>
+                  <div class="rounded-xl bg-space-900/75 border border-indigo-400/20 px-3 py-2 flex items-center justify-between gap-2">
+                    <div class="min-w-0">
+                      <div class="font-bold ${t.color} truncate">${t.name}</div>
+                      <div class="text-[10px] text-slate-400">Ранг: ${rank}</div>
                     </div>
-                    <div class="text-[10px] text-slate-300 flex justify-between"><span>Одежда (${det.list.length}/5):</span><strong class="text-white">+${det.itemsBonus}%</strong></div>
-                    <div class="text-[10px] text-slate-300 flex justify-between"><span>Сет цвета:</span><strong class="${det.setBonus === 75 ? 'text-red-300' : (det.setBonus === 30 ? 'text-emerald-300' : 'text-slate-400')}">+${det.setBonus}%</strong></div>
-                    <div class="text-[10px] text-cyan-200 flex justify-between"><span>Талант:</span><strong>+${det.talentPct}% (×${det.talentMult.toFixed(2)})</strong></div>
+                    <strong class="text-white tabular-nums shrink-0">${bonusTxt}</strong>
                   </div>
                 `;
               }).join('')}
-            </div>
-            <div class="grid grid-cols-2 gap-2 text-xs pt-1 border-t border-indigo-400/15">
-              <div class="flex justify-between rounded-lg bg-space-900/50 px-3 py-1.5">
-                <span class="text-slate-300">Добыча в атаке (талант):</span>
-                <strong class="text-amber-300">+${bonuses.lootAttack || 0}%</strong>
-              </div>
-              <div class="flex justify-between rounded-lg bg-space-900/50 px-3 py-1.5">
-                <span class="text-slate-300">Добыча в защите (талант):</span>
-                <strong class="text-emerald-300">+${bonuses.lootDefense || 0}%</strong>
-              </div>
             </div>
           </div>
 
@@ -9830,7 +10053,7 @@
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 class="text-xl sm:text-2xl font-extrabold text-white">Рейтинг империй <span class="text-cyan-300 text-base font-bold">(${rows.length} уч.)</span></h2>
-              <p class="text-xs text-slate-400">Формула: 1 флот = 0.005 • 1 обломок улучшений = 0.002 • ур. замка от 0.5 (×1.5 за след. уровень). Лимит ботов: 45 + до 5 у соперников (50).</p>
+              <p class="text-xs text-slate-400">Формула: 1 флот = 0.005 • 1 обломок улучшений = 0.002 • мощь каждой планеты по таблице уровней. Лимит ботов: 45 + до 5 у соперников (50).</p>
             </div>
             <div class="px-3 py-1.5 rounded-xl bg-amber-500/15 border border-amber-400/35 text-xs text-amber-200 font-bold">
               Скорость: ×${simSpeed}
@@ -9866,9 +10089,9 @@
                         ${r.isProtected ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/20 text-cyan-200 ml-1" title="Слабее вас в 3+ раза — нельзя атаковать">🛡 ×3</span>' : ''}
                       </td>
                       <td class="px-3 py-3 text-right tabular-nums">${r.planets}${(r.isMe || r.isRealPlayer) ? '' : '/50'}</td>
-                      <td class="px-3 py-3 text-right tabular-nums text-cyan-300">${fmtNum(r.fleet)}</td>
+                      <td class="px-3 py-3 text-right tabular-nums text-cyan-300">${fmtPower(r.fleet)}</td>
                       <td class="px-3 py-3 text-right tabular-nums font-bold text-indigo-200">${r.playerLevel}</td>
-                      <td class="px-3 py-3 text-right tabular-nums font-extrabold text-amber-200">${r.rating.toFixed(2)}</td>
+                      <td class="px-3 py-3 text-right tabular-nums font-extrabold text-amber-200">${fmtPower(r.rating)}</td>
                     </tr>`;
                   }).join('')}
                 </tbody>
@@ -10351,7 +10574,7 @@
       const levelVal = isMe ? state.emperorLevel : (info.level || 1);
       const planetsVal = isMe ? state.planets.length : (info.planets ?? '—');
       const fleetVal = isMe ? getTotalFleet() : (info.fleet ?? '—');
-      const ratingVal = isMe ? getPlayerRating().toFixed(2) : (info.rating != null ? Number(info.rating).toFixed(2) : '—');
+      const ratingVal = isMe ? fmtPower(getPlayerRating()) : (info.rating != null ? fmtPower(Number(info.rating)) : '—');
       const winsVal = isMe ? (state.stats?.wins || 0) : (info.wins ?? 0);
       const createdTs = isMe
         ? ((state.account && state.account.registeredAt) || state.createdAt || null)
@@ -10523,7 +10746,7 @@
         const existingInTargets = state.galaxyTargets.filter(t => t.isBonus && (t.galaxyId || 1) === g).length;
         const existingInMine = state.planets.filter(p => p.isBonus && (p.galaxyId || 1) === g).length;
         const totalInG = existingInTargets + existingInMine;
-        const desired = 3 + ((g % 2 === 0) ? 1 : 0); // 3 or 4 per galaxy
+        const desired = 3 + Math.floor(Math.random() * 3); // 3-5 per galaxy
         for (let i = totalInG; i < desired; i++) {
           const stat = BONUS_STAT_KEYS[Math.floor(Math.random() * BONUS_STAT_KEYS.length)];
           const val = 50 + Math.floor(Math.random() * 21); // +50% to +70%
@@ -11323,6 +11546,27 @@
       showToast(`🛡️ ${tier.label} активирован!`, `Никто не может атаковать ваши планеты ${tier.hours} ч. Перезарядка после окончания: ${tier.cdHours} ч.`, 'cyan');
       saveState();
       renderView({ force: true });
+    }
+
+
+    function openShieldModal() {
+      openModal(`
+        <div class="space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <h3 class="text-base sm:text-lg font-extrabold text-amber-200 flex items-center gap-2">
+              <i data-lucide="shield-check" class="w-5 h-5 text-sky-300"></i>
+              Защитный щит
+            </h3>
+            <button type="button" onclick="closeModal()" class="ig-aos-close" title="Закрыть">✕</button>
+          </div>
+          ${renderShieldPanel()}
+        </div>
+      `);
+      document.querySelectorAll('[data-activate-shield]').forEach(b => b.addEventListener('click', () => {
+        activateShield(b.dataset.activateShield);
+        openShieldModal();
+      }));
+      if (window.lucide && typeof lucide.createIcons === 'function') lucide.createIcons();
     }
 
     function renderShieldPanel() {
